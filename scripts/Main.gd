@@ -1701,6 +1701,7 @@ func open_detail() -> void:
 
 func close_detail() -> void:
 	detail_open = false
+	detail_tab = "interact"
 	story_list_open = false
 	if detail_ui != null:
 		detail_ui.on_close_detail()
@@ -6192,6 +6193,141 @@ func run_selftest() -> void:
 			and not bool(ds_cl_dup.get("ok", false))
 	close_detail()
 	results.append(["阶段2：大肥鱼90条语音去重/干净风景/4000点补领", ds_val_errs.is_empty() and ds_v_ok and ds_scenic_clean and ds_reclaim_ok])
+
+	# ---------- 阶段 3 & 4：全员八角色内容总量 / 466条全音频 / 72章节边界 / 跨人共享代币 / 24头部热区 / 16:9&20:9触控 / 音频防串音 ----------
+	var expect_voice_cnt := {
+		"deepseek": 90, "chatgpt": 50, "claude": 50, "gemini": 55,
+		"grok": 67, "kimi": 53, "glm": 46, "qwen": 55,
+	}
+	var sum_topics := 0
+	var sum_branches := 0
+	var sum_gifts := 0
+	var sum_pats := 0
+	var sum_cards := 0
+	var sum_outfits := 0
+	var all8_valid := true
+	var sum_voices := 0
+	var all466_ok := true
+	var all72_ch_ok := true
+	var all24_head_ok := true
+	for rid8 in PLANT_ORDER:
+		var r8 := String(rid8)
+		if not DetailContent.validate_role(r8).is_empty():
+			all8_valid = false
+		var rc8 := DetailContent.get_role(r8)
+		var t8: Array = rc8.get("chat_topics", [])
+		sum_topics += t8.size()
+		for tp in t8:
+			sum_branches += (tp.get("options", []) as Array).size()
+		sum_gifts += (rc8.get("gift_reactions", {}) as Dictionary).size()
+		sum_pats += (rc8.get("pat_reactions", []) as Array).size()
+		sum_cards += ((rc8.get("scenic", {}) as Dictionary).get("choices", []) as Array).size()
+		var o8: Array = rc8.get("outfits", [])
+		sum_outfits += o8.size()
+		# 验证全部正篇语音计数、整数排序与可加载
+		var vc8 := detail_state.get_voice_catalog(r8)
+		if vc8.size() != int(expect_voice_cnt[r8]):
+			all466_ok = false
+		sum_voices += vc8.size()
+		for vi8 in vc8.size():
+			if vi8 > 0:
+				var pv: Dictionary = vc8[vi8 - 1]
+				var cv: Dictionary = vc8[vi8]
+				if int(pv["chapter"]) > int(cv["chapter"]) or (int(pv["chapter"]) == int(cv["chapter"]) and int(pv["line_idx"]) >= int(cv["line_idx"])):
+					all466_ok = false
+			if detail_state.load_voice_stream_bounded(String(vc8[vi8]["key"])) == null:
+				all466_ok = false
+		# 核对 9 章边界（Lv2..Lv9 + ch9 3999锁/4000开）
+		affection["pts"][r8] = 79.0
+		if detail_state.is_chapter_unlocked_for_role(r8, 1):
+			all72_ch_ok = false
+		affection["pts"][r8] = 80.0
+		if not detail_state.is_chapter_unlocked_for_role(r8, 1) or detail_state.is_chapter_unlocked_for_role(r8, 2):
+			all72_ch_ok = false
+		affection["pts"][r8] = 399.0
+		if detail_state.is_chapter_unlocked_for_role(r8, 3):
+			all72_ch_ok = false
+		affection["pts"][r8] = 400.0
+		if not detail_state.is_chapter_unlocked_for_role(r8, 3):
+			all72_ch_ok = false
+		affection["pts"][r8] = 1099.0
+		if detail_state.is_chapter_unlocked_for_role(r8, 5):
+			all72_ch_ok = false
+		affection["pts"][r8] = 1100.0
+		if not detail_state.is_chapter_unlocked_for_role(r8, 5):
+			all72_ch_ok = false
+		affection["pts"][r8] = 2999.0
+		if detail_state.is_chapter_unlocked_for_role(r8, 8):
+			all72_ch_ok = false
+		affection["pts"][r8] = 3000.0
+		if not detail_state.is_chapter_unlocked_for_role(r8, 8):
+			all72_ch_ok = false
+		affection["pts"][r8] = 3999.0
+		if detail_state.is_chapter_unlocked_for_role(r8, 9):
+			all72_ch_ok = false
+		affection["pts"][r8] = 4000.0
+		if not detail_state.is_chapter_unlocked_for_role(r8, 9):
+			all72_ch_ok = false
+		# 核对 3 套外观（共 24 个头部热区）落位与命中/空白区分
+		profile_sel = r8
+		detail_tab = "dress"
+		for oo in o8:
+			detail_ui.dress_preview_id = String(oo["id"])
+			var hel := detail_ui._current_head_ellipse_screen(r8)
+			var hc8: Vector2 = hel["center"]
+			if hc8.x < 190.0 or hc8.x > 700.0 or hc8.y < 15.0 or hc8.y > 440.0 \
+					or not detail_ui._point_in_head(r8, hc8) \
+					or detail_ui._point_in_head(r8, Vector2(20.0, 620.0)):
+				all24_head_ok = false
+	detail_ui.dress_preview_id = ""
+	detail_tab = "interact"
+	var vol_ok: bool = all8_valid and sum_topics == 24 and sum_branches == 48 and sum_gifts == 16 \
+			and sum_pats == 24 and sum_cards == 16 and sum_outfits == 24
+	results.append(["阶段3：八人内容总量(24话题/48分支/16礼/24摸/16卡/24装)", vol_ok])
+	results.append(["阶段3：全员466条正篇语音排序与全解码+LRU受控", all466_ok and sum_voices == 466 and voice_cache.size() <= DetailState.VOICE_CACHE_LIMIT])
+	results.append(["阶段3：八人九章共72入口及3999/4000边界校验", all72_ch_ok])
+	results.append(["阶段3：24个角色外观头部热区落位与边界校验", all24_head_ok])
+
+	# 跨人同日独立首奖 + 共享代币 + 跨午夜停在选择界面只结算一次
+	detail_state.date_override = "2026-12-21"
+	detail_state.meta["last_settle_date"] = ""
+	detail_state.roles.clear()
+	affection["pts"]["kimi"] = 0.0
+	affection["pts"]["grok"] = 0.0
+	affection["tokens"] = 2
+	save_affection()
+	detail_state.settle_interaction("kimi", "chat", "x_k_chat", {"topic_id": "kimi_topic_ticket", "option_id": "ticket"})
+	detail_state.settle_interaction("kimi", "present", "x_k_gift", {"gift_id": "old_ticket"})
+	var g_chat := detail_state.settle_interaction("grok", "chat", "x_g_chat", {"topic_id": "grok_topic_oven", "option_id": "two_slices"})
+	var g_gift := detail_state.settle_interaction("grok", "present", "x_g_gift", {"gift_id": "heat_tongs"})
+	var cross_role_ok: bool = int(g_chat.get("aff_delta", 0)) == 20 and int(g_gift.get("aff_delta", 0)) == 40 and int(affection["tokens"]) == 0
+	# 跨午夜停在选择界面，完成一次只结算一次
+	profile_sel = "grok"
+	open_detail()
+	handle_detail_click(_rect_of(DETAIL_LAYOUT["interactions"][0] as Array).get_center())
+	detail_state.date_override = "2026-12-22" # 跨午夜
+	var g_pts_before_mid := affection_pts("grok")
+	handle_detail_click((detail_ui._chat_option_rects()[0] as Rect2).get_center())
+	var g_pts_after_mid := affection_pts("grok")
+	detail_ui._settle_chat_now("grok") # 重复触发必须幂等忽略
+	var midnight_once_ok: bool = (g_pts_after_mid - g_pts_before_mid) == 20 and affection_pts("grok") == g_pts_after_mid
+	# 快速连点 3 次语音 + 退后台停音 + 16:9 / 20:9 黑边点击映射
+	affection["pts"]["grok"] = 4000.0
+	handle_detail_click(_rect_of(DETAIL_LAYOUT["tabs"]["voice"] as Array).get_center())
+	detail_ui.voice_autoplay = true
+	var g_vc := detail_state.get_voice_catalog("grok")
+	detail_ui.play_voice_entry("grok", g_vc[0], true)
+	detail_ui.play_voice_entry("grok", g_vc[1], true)
+	detail_ui.play_voice_entry("grok", g_vc[2], true)
+	var rapid3_ok: bool = detail_ui.voice_playing_key == String(g_vc[2]["key"])
+	_notification(NOTIFICATION_APPLICATION_PAUSED)
+	var bg_stop_ok: bool = detail_ui.voice_playing_key == "" and not detail_ui.voice_autoplay
+	var p169 := screen_to_game(Vector2(1920.0 * 0.5, 1080.0 * 0.5), Vector2(1920.0, 1080.0))
+	var p209_bar := screen_to_game(Vector2(10.0, 540.0), Vector2(2400.0, 1080.0))
+	var aspect_ok: bool = absf(p169.x - 500.0) < 1.0 and absf(p169.y - 320.0) < 1.0 and p209_bar.x < 0.0
+	detail_state.date_override = ""
+	close_detail()
+	results.append(["阶段4：跨人首奖/共享代币/跨午夜幂等/快点防串音/退后台停音/宽屏映射", cross_role_ok and midnight_once_ok and rapid3_ok and bg_stop_ok and aspect_ok])
 
 	# 还原累计胜利局数
 	stats_wins = wins_initial
