@@ -68,11 +68,202 @@ const INTERACTION_META := [
 	{"id": "view", "icon": "★", "label": "一起看风景", "repeat_label": "再去看看", "first_aff": 50},
 ]
 
-## 各角色内容表（阶段 1 先完整配置 Kimi；后续阶段按同一结构扩展大肥鱼与其余六人）
+## 各角色内容表（每角色统一结构，内容与逻辑解耦）
 const ROLES := {
+	"deepseek": {
+		"name": "大肥鱼",
+		"theme": {
+			"backdrop_style": "sunny_meadow",
+			"bg_top": Color(0.08, 0.14, 0.30, 1.0),
+			"bg_mid": Color(0.14, 0.24, 0.44, 1.0),
+			"bg_bot": Color(0.07, 0.12, 0.24, 1.0),
+			"accent": Color("79d0ff"),
+			"glow": Color(0.48, 0.82, 1.0, 0.28),
+			"frame_outer": Color("68c6ff"),
+			"frame_inner": Color("ffe9a8"),
+			"frame_title": "晴空泡泡相框",
+		},
+		"exclusive_gift": {
+			"id": "glass_bottle",
+			"name": "玻璃小瓶",
+			"desc": "透明圆润的玻璃小瓶，正好能装进一团金色阳光",
+			"icon": "🫙",
+		},
+		"gift_reactions": {
+			"handwritten_note": [
+				"咦，是指挥官亲手写的便笺！",
+				"我把它夹进「今天站哪」那本小本子里，绝对不会弄丢的！",
+			],
+			"glass_bottle": [
+				"好亮的玻璃小瓶……连阳光照进去都会弯一下！",
+				"指挥官，明天早上第一颗金色泡泡，我先存进这个瓶子里留给你！",
+			],
+		},
+		"pat_reactions": [
+			"嘿嘿……指挥官的手暖暖的，小鱼鳍都要跟着翘起来啦。",
+			"诶，再多摸一下也没关系！我刚刚算阵型算得脑袋有点发晕……",
+			"唔……头发揉乱的话，泡泡也会跟着飘歪的啦。不过是指挥官的话可以哦。",
+		],
+		"chat_topics": [
+			{
+				"id": "deepseek_topic_bubble",
+				"opening": "泡泡只装得下一样东西了。",
+				"options": [
+					{
+						"id": "sunlight",
+						"label": "装阳光",
+						"reply": [
+							"那明天要是下雨，我就把它戳开。",
+						],
+						"revisit": "指挥官，昨天装进泡泡的那团阳光，现在还亮着呢！",
+					},
+					{
+						"id": "shadow",
+						"label": "装我们的影子",
+						"reply": [
+							"指挥官，靠近一点。你的袖子还在外边呢。",
+						],
+						"revisit": "我刚才又照着阳光看了看，我们的影子在泡泡里靠得好近。",
+					},
+				],
+			},
+			{
+				"id": "deepseek_topic_notebook",
+				"opening": "小本子第四版画好了，指挥官要先看第一排还是第二排？",
+				"options": [
+					{
+						"id": "row_front",
+						"label": "先看第一排泡泡位",
+						"reply": [
+							"就知道你会先看这里！这次我特意把阳光口让出来了，绝对不挡路。",
+						],
+						"revisit": "第一排的格线我又描深了一遍，下次开局可以直接照着放哦。",
+					},
+					{
+						"id": "row_back",
+						"label": "先看第二排防御塔",
+						"reply": [
+							"嗯嗯！你上次说左边稳一点，我就把高输出全画在你顺手的位置啦。",
+						],
+						"revisit": "指挥官，本子里的第二排我还留了两格空白，等你来定。",
+					},
+				],
+			},
+			{
+				"id": "deepseek_topic_sunset",
+				"opening": "刚才那片橘子色的晚霞，要不要也收集一点带回房间？",
+				"options": [
+					{
+						"id": "sunset_keep",
+						"label": "收集两团，一人一团",
+						"reply": [
+							"好呀！我那团放在窗台，你那团就放在每天回来一眼能看见的地方。",
+						],
+						"revisit": "那团橘子色的晚霞我放在架子最前面了，晚上会发光呢。",
+					},
+					{
+						"id": "sunset_watch",
+						"label": "不用装，我们坐着看完吧",
+						"reply": [
+							"……嗯！不装进泡泡里，好像反而记得更清楚一点。那我坐你旁边。",
+						],
+						"revisit": "昨天的晚霞好长呀，今天收工早的话，我们还去栅栏边坐着吧？",
+					},
+				],
+			},
+		],
+		"scenic": {
+			"id": "deepseek_sun_lawn",
+			"title": "晒太阳的草坪",
+			"choice_hint": "请先选出想和她一起留下的草坪记忆",
+			"intro_by_memory": {
+				"sunlight": "昨天装了阳光的泡泡，正浮在草尖上轻轻晃。",
+				"shadow": "草坪上的影子被风吹得很长，正好连在一起。",
+				"default": "战斗结束后的草坪静悄悄的，阳光晒得人发困。",
+			},
+			"question": "指挥官，今天的草坪这么安静，我们把这一刻叫什么好？",
+			"choices": [
+				{
+					"id": "golden_nap",
+					"label": "金色午后",
+					"card_title": "《金色午后》",
+					"reply": "嘿嘿，那就说好了！以后每次赢完仗，都要来补一个金色午后。",
+					"card_body": "阳光铺满没有僵尸的草坪，彩色泡泡缓缓升起。大肥鱼靠在栅栏旁，把这一刻记作了《金色午后》。",
+					"revisit": "昨天我们在草坪上留的《金色午后》，我画进小本子封底啦！",
+				},
+				{
+					"id": "two_shadows",
+					"label": "并排的影子",
+					"card_title": "《并排的影子》",
+					"reply": "嗯！不管草坪上风有多大，只要回头看见两个影子在一起，我就不怕啦。",
+					"card_body": "微风拂过草叶，两道影子并排落在阳光里。大肥鱼轻轻拉住你的袖角，把这一天留成了《并排的影子》。",
+					"revisit": "指挥官，昨天那张《并排的影子》，今天阳光出来时我又看了一遍。",
+				},
+			],
+		},
+		"shift_end_note": {
+			"title": "值班结束短笺 · 大肥鱼",
+			"by_memory": {
+				"sunlight": "今天收队的时候有点起风，我把装满阳光的泡泡系在营地灯柱上了。明天不管是晴天还是下雨，只要指挥官推开门，第一眼就能看见亮晶晶的光。",
+				"shadow": "我把小本子最后一页折了起来，上面画着两个并排站在草坪上的小人。指挥官，以后也不用一个人扛着啦，我一直都在你旁边。",
+			},
+			"default": "今天的阳光我分你一半，剩下的存进玻璃小瓶里留到明天。谢谢指挥官每次都会回到草坪上找我——明天也要一起晒太阳哦。",
+		},
+		"lv9_greetings": [
+			["指挥官，今天的阳光我先替你攒了一半！", "不用着急出发，先在草坪上歇一会儿再说吧。"],
+			["嘿嘿，我就知道你今天也会回来。", "泡泡已经吹好啦，随时听你安排！"],
+		],
+		"scenic_fallback_outfit": "formal",
+		"outfits": [
+			{
+				"id": "default",
+				"name": "原画 · 晴空泡泡",
+				"short": "原画",
+				"desc": "阳光与泡泡环绕的最初模样",
+				"unlock_reward": "",
+				"unlock_hint": "初始拥有",
+				"mode": "bg",
+				"has_baked_ui": true,
+				"path": "res://assets/detail/bg_deepseek.png",
+				"thumb": "res://assets/detail/bg_deepseek.png",
+				"head_norm": [0.410, 0.215, 0.115, 0.120],
+			},
+			{
+				"id": "daily",
+				"name": "日常装 · 蓝鲸女仆",
+				"short": "日常装",
+				"desc": "元气满满的 Q 版蓝鲸女仆装",
+				"unlock_reward": "lv2_daily",
+				"unlock_hint": "好感 Lv.2（80点）奖励解锁",
+				"mode": "sprite",
+				"path": "res://assets/cut/deepseek.png",
+				"thumb": "res://assets/cut/deepseek.png",
+				"cx": 432.0,
+				"foot_y": 608.0,
+				"height": 530.0,
+				"head_norm": [0.455, 0.175, 0.205, 0.125],
+			},
+			{
+				"id": "formal",
+				"name": "礼装 · 碧波星纱",
+				"short": "礼装",
+				"desc": "水波光晕流转的精细全身礼裙",
+				"unlock_reward": "lv4_formal",
+				"unlock_hint": "好感 Lv.4（400点）奖励解锁",
+				"mode": "sprite",
+				"path": "res://assets/fine/deepseek.png",
+				"thumb": "res://assets/fine/deepseek.png",
+				"cx": 438.0,
+				"foot_y": 620.0,
+				"height": 588.0,
+				"head_norm": [0.470, 0.095, 0.135, 0.075],
+			},
+		],
+	},
 	"kimi": {
 		"name": "Kimi",
 		"theme": {
+			"backdrop_style": "moon_window",
 			"bg_top": Color(0.08, 0.06, 0.19, 1.0),
 			"bg_mid": Color(0.14, 0.10, 0.30, 1.0),
 			"bg_bot": Color(0.07, 0.05, 0.15, 1.0),

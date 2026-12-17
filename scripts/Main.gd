@@ -5238,7 +5238,8 @@ func run_selftest() -> void:
 	detail_open = true
 	var chat_rect := _rect_of(DETAIL_LAYOUT["interactions"][0] as Array)
 	handle_detail_click(chat_rect.get_center())
-	var chat_ok := detail_toast_t > 0.0 and detail_toast == "功能暂未开放"
+	var chat_ok := (detail_ui != null and detail_ui.chat_stage == "choosing") if DetailContent.has_role(profile_sel) \
+			else (detail_toast_t > 0.0 and detail_toast == "功能暂未开放")
 	# 页签切换 + 高亮状态
 	var voice_rect := _rect_of(DETAIL_LAYOUT["tabs"]["voice"] as Array)
 	detail_tab = "interact"
@@ -6165,6 +6166,32 @@ func run_selftest() -> void:
 	detail_state.date_override = ""
 	close_detail()
 	results.append(["修复4&5：真实触摸预览关闭/滚动钳位/滑摸单次结算", album_clamp_ok and preview_opened and preview_closed_ok and pat_drag_once_ok])
+
+	# ---------- 阶段 2：大肥鱼兼容自检（90条语音去重 / 干净风景兜底 / 高好感旧档补领 / 体验模式隔离）----------
+	var ds_val_errs := DetailContent.validate_role("deepseek")
+	var ds_voices := detail_state.get_voice_catalog("deepseek")
+	var ds_v_ok := ds_voices.size() == 90
+	for dvi in ds_voices.size():
+		var dvk := String(ds_voices[dvi]["key"])
+		if dvk.begins_with("boost_") or detail_state.load_voice_stream_bounded(dvk) == null:
+			ds_v_ok = false
+			break
+	# 大肥鱼看风景时自动切干净立绘（避免旧 bg_deepseek.png 烘焙界面残留）
+	profile_sel = "deepseek"
+	affection["pts"]["deepseek"] = 4000.0
+	detail_state.get_real_role_state("deepseek")["outfit"] = "default"
+	detail_state.get_real_role_state("deepseek")["claimed_rewards"] = {}
+	open_detail()
+	handle_detail_click(_rect_of(DETAIL_LAYOUT["interactions"][3] as Array).get_center())
+	var ds_scenic_clean: bool = detail_ui.scenic_active and detail_ui._effective_stage_outfit_id("deepseek") == "formal"
+	detail_ui.scenic_active = false
+	# 真实 4000 点旧档一键补领四档，重复一键不重发
+	var ds_cl_all := detail_state.claim_all_rewards("deepseek")
+	var ds_cl_dup := detail_state.claim_all_rewards("deepseek")
+	var ds_reclaim_ok: bool = bool(ds_cl_all.get("ok", false)) and (ds_cl_all["claimed"] as Array).size() == 4 \
+			and not bool(ds_cl_dup.get("ok", false))
+	close_detail()
+	results.append(["阶段2：大肥鱼90条语音去重/干净风景/4000点补领", ds_val_errs.is_empty() and ds_v_ok and ds_scenic_clean and ds_reclaim_ok])
 
 	# 还原累计胜利局数
 	stats_wins = wins_initial

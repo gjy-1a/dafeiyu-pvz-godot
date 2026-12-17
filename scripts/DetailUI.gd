@@ -613,8 +613,19 @@ func _start_pat(role_id: String) -> void:
 	pat_gesture_settled = false
 
 
-func _current_head_ellipse_screen(role_id: String) -> Dictionary:
+func _effective_stage_outfit_id(role_id: String) -> String:
 	var oid := dress_preview_id if (host.detail_tab == "dress" and dress_preview_id != "") else state.get_equipped_outfit(role_id)
+	if scenic_active:
+		var o := DetailContent.get_outfit(role_id, oid)
+		if bool(o.get("has_baked_ui", false)):
+			var fb := String(DetailContent.get_role(role_id).get("scenic_fallback_outfit", "formal"))
+			if fb != "":
+				return fb
+	return oid
+
+
+func _current_head_ellipse_screen(role_id: String) -> Dictionary:
+	var oid := _effective_stage_outfit_id(role_id)
 	var o := DetailContent.get_outfit(role_id, oid)
 	var hn: Array = o.get("head_norm", [0.45, 0.20, 0.14, 0.12])
 	var r := _compute_outfit_rect(role_id, oid)
@@ -1437,33 +1448,64 @@ func _compute_outfit_rect(role_id: String, outfit_id: String) -> Rect2:
 
 func _draw_clean_backdrop(role_id: String) -> void:
 	var theme: Dictionary = DetailContent.get_role(role_id).get("theme", {})
+	var style := String(theme.get("backdrop_style", "moon_window"))
 	var c_top: Color = theme.get("bg_top", Color(0.08, 0.06, 0.19))
 	var c_mid: Color = theme.get("bg_mid", Color(0.14, 0.10, 0.30))
 	var c_bot: Color = theme.get("bg_bot", Color(0.07, 0.05, 0.15))
 	var glow: Color = theme.get("glow", Color(0.7, 0.56, 1.0, 0.25))
 	host.draw_vgrad_rrect(Rect2(0, 0, W, H * 0.62), 0.0, c_top, c_mid)
 	host.draw_vgrad_rrect(Rect2(0, H * 0.58, W, H * 0.42), 0.0, c_mid, c_bot)
-	# 柔光月晕
-	host.draw_circle(Vector2(660, 148), 156.0, Color(glow.r, glow.g, glow.b, 0.10))
-	host.draw_circle(Vector2(660, 148), 96.0, Color(glow.r, glow.g, glow.b, 0.16))
-	# 新月
-	host.draw_circle(Vector2(660, 140), 42.0, Color(0.95, 0.93, 1.0, 0.85))
-	host.draw_circle(Vector2(676, 130), 36.0, c_mid)
-	# 简洁观星窗框（无角色残留）
-	var win_col := Color(0.55, 0.50, 0.82, 0.22)
-	host.draw_rrect_stroke(Rect2(250, 44, 500, 420), 140.0, win_col, 2.5)
-	host.draw_line(Vector2(500, 44), Vector2(500, 464), win_col, 1.5)
-	host.draw_line(Vector2(250, 260), Vector2(750, 260), win_col, 1.5)
-	# 窗台底边
-	host.draw_rect(Rect2(0, 560, W, 80), Color(0.05, 0.04, 0.12, 0.72))
-	host.draw_line(Vector2(0, 560), Vector2(W, 560), Color(0.76, 0.68, 1.0, 0.28), 2.0)
-	# 静态星点
-	var star_pts := [
-		Vector2(290, 110), Vector2(340, 82), Vector2(420, 130), Vector2(580, 96),
-		Vector2(720, 180), Vector2(770, 110), Vector2(220, 180), Vector2(840, 150),
-	]
-	for sp in star_pts:
-		host.draw_circle(sp, 2.0, Color(0.95, 0.92, 1.0, 0.55))
+	if style == "sunny_meadow":
+		# 晴空阳光与柔光泡泡（不含战斗草坪操作栏）
+		host.draw_circle(Vector2(690, 128), 168.0, Color(1.0, 0.92, 0.68, 0.12))
+		host.draw_circle(Vector2(690, 128), 90.0, Color(1.0, 0.94, 0.76, 0.20))
+		host.draw_circle(Vector2(690, 128), 38.0, Color(1.0, 0.96, 0.84, 0.80))
+		var bubbles := [
+			[Vector2(250, 160), 26.0], [Vector2(310, 290), 18.0], [Vector2(620, 250), 30.0],
+			[Vector2(760, 340), 22.0], [Vector2(210, 410), 20.0], [Vector2(570, 140), 16.0],
+		]
+		for b in bubbles:
+			host.draw_circle(b[0], float(b[1]), Color(0.70, 0.90, 1.0, 0.12))
+			host.draw_arc(b[0], float(b[1]), 0.0, TAU, 24, Color(0.84, 0.96, 1.0, 0.36), 1.5)
+		host.draw_rect(Rect2(0, 558, W, 82), Color(0.06, 0.18, 0.20, 0.68))
+		host.draw_line(Vector2(0, 558), Vector2(W, 558), Color(0.65, 0.94, 0.86, 0.32), 2.0)
+	elif style == "warm_lamp" or style == "hearth_glow":
+		# 暖灯 / 烤炉余温柔光
+		host.draw_circle(Vector2(650, 180), 175.0, Color(glow.r, glow.g, glow.b, 0.14))
+		host.draw_circle(Vector2(650, 180), 86.0, Color(1.0, 0.84, 0.56, 0.22))
+		host.draw_rrect_stroke(Rect2(240, 56, 520, 420), 24.0, Color(glow.r, glow.g, glow.b, 0.24), 2.0)
+		host.draw_rect(Rect2(0, 560, W, 80), Color(0.08, 0.06, 0.10, 0.72))
+		host.draw_line(Vector2(0, 560), Vector2(W, 560), Color(1.0, 0.80, 0.55, 0.30), 2.0)
+	elif style == "cloud_roof" or style == "breeze_bench" or style == "rain_post" or style == "fork_road":
+		# 开阔天空 / 长椅微风 / 雨后微光 / 岔路远景
+		host.draw_circle(Vector2(660, 150), 156.0, Color(glow.r, glow.g, glow.b, 0.12))
+		host.draw_circle(Vector2(660, 150), 78.0, Color(glow.r, glow.g, glow.b, 0.18))
+		var clouds := [Vector2(290, 140), Vector2(560, 115), Vector2(740, 175)]
+		for cp in clouds:
+			host.draw_circle(cp, 34.0, Color(1, 1, 1, 0.08))
+			host.draw_circle(cp + Vector2(28, 6), 26.0, Color(1, 1, 1, 0.07))
+			host.draw_circle(cp - Vector2(26, -6), 24.0, Color(1, 1, 1, 0.07))
+		host.draw_rrect_stroke(Rect2(230, 52, 540, 420), 28.0, Color(glow.r, glow.g, glow.b, 0.20), 2.0)
+		host.draw_rect(Rect2(0, 560, W, 80), Color(0.05, 0.06, 0.13, 0.72))
+		host.draw_line(Vector2(0, 560), Vector2(W, 560), Color(glow.r, glow.g, glow.b, 0.30), 2.0)
+	else:
+		# 月光观星窗框（无角色残留）
+		host.draw_circle(Vector2(660, 148), 156.0, Color(glow.r, glow.g, glow.b, 0.10))
+		host.draw_circle(Vector2(660, 148), 96.0, Color(glow.r, glow.g, glow.b, 0.16))
+		host.draw_circle(Vector2(660, 140), 42.0, Color(0.95, 0.93, 1.0, 0.85))
+		host.draw_circle(Vector2(676, 130), 36.0, c_mid)
+		var win_col := Color(0.55, 0.50, 0.82, 0.22)
+		host.draw_rrect_stroke(Rect2(250, 44, 500, 420), 140.0, win_col, 2.5)
+		host.draw_line(Vector2(500, 44), Vector2(500, 464), win_col, 1.5)
+		host.draw_line(Vector2(250, 260), Vector2(750, 260), win_col, 1.5)
+		host.draw_rect(Rect2(0, 560, W, 80), Color(0.05, 0.04, 0.12, 0.72))
+		host.draw_line(Vector2(0, 560), Vector2(W, 560), Color(0.76, 0.68, 1.0, 0.28), 2.0)
+		var star_pts := [
+			Vector2(290, 110), Vector2(340, 82), Vector2(420, 130), Vector2(580, 96),
+			Vector2(720, 180), Vector2(770, 110), Vector2(220, 180), Vector2(840, 150),
+		]
+		for sp in star_pts:
+			host.draw_circle(sp, 2.0, Color(0.95, 0.92, 1.0, 0.55))
 
 
 ## ---- 主渲染入口 ----
@@ -1474,9 +1516,10 @@ func draw() -> void:
 	if active_role != role_id:
 		on_open_detail(role_id)
 
-	# 1. 舞台底图 + 单个人物合成
-	var oid := dress_preview_id if (host.detail_tab == "dress" and dress_preview_id != "") else state.get_equipped_outfit(role_id)
+	# 1. 舞台底图 + 单个人物合成（大肥鱼原画含旧面板，看风景自动切干净底图+默认立绘）
+	var oid := _effective_stage_outfit_id(role_id)
 	var o := DetailContent.get_outfit(role_id, oid)
+	var baked_ui := bool(o.get("has_baked_ui", false))
 	stage_sprite_rect = _compute_outfit_rect(role_id, oid)
 	if String(o.get("mode", "bg")) == "bg":
 		var bg := _load_tex_cached(String(o.get("path", "")))
@@ -1484,6 +1527,10 @@ func draw() -> void:
 			host.draw_texture_rect(bg, Rect2(0, 0, W, H), false)
 		else:
 			_draw_clean_backdrop(role_id)
+		# 若当前原画自带旧界面且正处于非 interact 页签（语音/换装/设置），干净盖住旧右侧与旧对话框，避免重影面板
+		if baked_ui and not scenic_active and host.detail_tab != "interact":
+			host.rrect(Rect2(692, 114, 304, 476), Color(0.068, 0.064, 0.155, 0.985), 14)
+			host.rrect(Rect2(130, 444, 480, 140), Color(0.068, 0.064, 0.155, 0.985), 14)
 	else:
 		_draw_clean_backdrop(role_id)
 		var sp_tex := _load_tex_cached(String(o.get("path", "")))
@@ -1550,11 +1597,14 @@ func draw() -> void:
 
 
 func _draw_top_chrome(role_id: String) -> void:
-	var back: Rect2 = host._rect_of(host.DETAIL_LAYOUT["back"] as Array)
-	host.rrect(back, Color(0.10, 0.08, 0.20, 0.84), 12)
-	host.rrect_border(back, Color(0.55, 0.62, 0.88, 0.35), 1, 12)
-	host.dtext("‹", back.position + Vector2(0, 5), 26, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, back.size.x)
-	host.dtext("角色详情", Vector2(back.end.x + 12, back.position.y + 12), 19, Color.WHITE)
+	var oid_c := _effective_stage_outfit_id(role_id)
+	var baked_c := bool(DetailContent.get_outfit(role_id, oid_c).get("has_baked_ui", false))
+	if not baked_c:
+		var back: Rect2 = host._rect_of(host.DETAIL_LAYOUT["back"] as Array)
+		host.rrect(back, Color(0.10, 0.08, 0.20, 0.84), 12)
+		host.rrect_border(back, Color(0.55, 0.62, 0.88, 0.35), 1, 12)
+		host.dtext("‹", back.position + Vector2(0, 5), 26, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, back.size.x)
+		host.dtext("角色详情", Vector2(back.end.x + 12, back.position.y + 12), 19, Color.WHITE)
 	host.dtext("‹ 返回", Vector2(12, 88), 11, Color(0.82, 0.87, 1.0, 0.85))
 
 	# 满级彩蛋「体验模式」横幅
@@ -1635,9 +1685,15 @@ func _draw_left_tabs() -> void:
 
 
 func _draw_interact_right_panel(role_id: String) -> void:
-	host.rrect(Rect2(700, 118, 292, 118), Color(0.071, 0.078, 0.176, 0.82), 12)
-	host.rrect(Rect2(700, 240, 292, 180), Color(0.071, 0.078, 0.176, 0.82), 12)
-	host.rrect(Rect2(700, 424, 292, 156), Color(0.071, 0.078, 0.176, 0.82), 12)
+	var oid := _effective_stage_outfit_id(role_id)
+	var baked := bool(DetailContent.get_outfit(role_id, oid).get("has_baked_ui", false))
+	var panel_a := 0.99 if baked else 0.82
+	if baked:
+		# 连贯盖住旧大肥鱼背景右侧烘焙区域，不漏出间隙文字
+		host.rrect(Rect2(698, 114, 298, 470), Color(0.071, 0.078, 0.176, 0.99), 14)
+	host.rrect(Rect2(700, 118, 292, 118), Color(0.071, 0.078, 0.176, panel_a), 12)
+	host.rrect(Rect2(700, 240, 292, 180), Color(0.071, 0.078, 0.176, panel_a), 12)
+	host.rrect(Rect2(700, 424, 292, 156), Color(0.071, 0.078, 0.176, panel_a), 12)
 	host.dtext("好感度奖励", Vector2(715, 124), 12, Color("ede2ff"))
 	host.dtext("互动选项", Vector2(715, 244), 12, Color("ede2ff"))
 	host.dtext("代币: %d" % int(host.affection["tokens"]), Vector2(852, 244), 11, Color("ffd678"), HORIZONTAL_ALIGNMENT_RIGHT, 126.0)
@@ -1741,8 +1797,13 @@ func _draw_story_cards(role_id: String) -> void:
 
 
 func _draw_dialog_box(role_id: String) -> void:
+	var oid := _effective_stage_outfit_id(role_id)
+	var baked := bool(DetailContent.get_outfit(role_id, oid).get("has_baked_ui", false))
 	var dlg: Rect2 = host._rect_of(host.DETAIL_LAYOUT["dialog"] as Array)
-	host.rrect(dlg, Color(0.078, 0.070, 0.157, 0.94), 14)
+	if baked:
+		# 彻底遮盖大肥鱼原画中烘焙的旧对话框文字与旧名牌，保留左下角 Q 版头像
+		host.rrect(Rect2(138.0, 434.0, 468.0, 150.0), Color(0.078, 0.070, 0.157, 0.99), 14)
+	host.rrect(dlg, Color(0.078, 0.070, 0.157, 0.99 if baked else 0.94), 14)
 	host.rrect_border(dlg, Color(0.62, 0.56, 0.92, 0.42), 1, 14)
 	var rname := String(DetailContent.get_role(role_id).get("name", role_id))
 	host.rrect(Rect2(dlg.position.x + 14.0, dlg.position.y - 16.0, 120.0, 26.0), Color(0.14, 0.11, 0.28, 0.96), 8)
@@ -2191,7 +2252,7 @@ func _draw_voice_panel(role_id: String) -> void:
 ## ---- 换装页签 ----
 func _draw_dress_panel(role_id: String) -> void:
 	var panel := Rect2(688, 118, 298, 470)
-	host.rrect(panel, Color(0.068, 0.064, 0.155, 0.90), 16)
+	host.rrect(panel, Color(0.068, 0.064, 0.155, 0.97), 16)
 	host.rrect_border(panel, Color(0.56, 0.62, 0.92, 0.45), 1, 16)
 	host.dtext("换装 · 选卡试穿 / 确认穿戴", Vector2(704, 132), 14, Color("ede2ff"))
 
@@ -2212,7 +2273,7 @@ func _draw_dress_panel(role_id: String) -> void:
 		host.rrect(tr, Color(0.06, 0.05, 0.14, 0.9), 8)
 		var th := _load_tex_cached(String(o.get("thumb", o.get("path", ""))))
 		if th != null:
-			if String(o.get("mode", "")) == "bg":
+			if String(o.get("mode", "")) == "bg" and not String(o.get("thumb", "")).contains("face"):
 				# 居中裁剪角色脸部区域作缩略图
 				var tw3 := float(th.get_width())
 				var th3 := float(th.get_height())
