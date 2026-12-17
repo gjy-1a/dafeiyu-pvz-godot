@@ -6,6 +6,7 @@ const DETAIL_DATA_VER := 1
 const VOICE_CACHE_LIMIT := 16
 const AFFECTION_BAK := "user://affection.cfg.bak"
 const AFFECTION_TMP := "user://affection.cfg.tmp"
+const AFFECTION_OLD := "user://affection.cfg.old"
 const PRE_IMPORT_BAK := "user://affection_pre_import.bak"
 
 const TYPING_SPEED_CPS := {

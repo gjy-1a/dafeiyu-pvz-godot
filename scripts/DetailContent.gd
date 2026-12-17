@@ -176,6 +176,7 @@ const ROLES := {
 		"scenic": {
 			"id": "kimi_moon_window",
 			"title": "月光下的窗台",
+			"choice_hint": "请先为今晚的月亮选一个名字",
 			"intro_by_memory": {
 				"ticket": "票背面还空着。",
 				"page": "今晚的页码，我替你记。",

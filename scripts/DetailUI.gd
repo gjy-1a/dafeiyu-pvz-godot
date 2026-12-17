@@ -735,8 +735,8 @@ func _scenic_skip_to_end() -> void:
 		_scenic_enter_question()
 		return
 	if scenic_phase == 1:
-		# 还没做选择时，直接看结尾自动停在选项或使用第一项？为确保玩家选择被尊重，提示先选一个选项
-		host.set_detail_toast("请先为今晚的月亮选一个名字")
+		var sc: Dictionary = DetailContent.get_role(String(host.profile_sel)).get("scenic", {})
+		host.set_detail_toast(String(sc.get("choice_hint", "请先做出你的选择")))
 		return
 	if scenic_phase == 2:
 		_dlg_complete_typing()
@@ -780,11 +780,52 @@ func _open_claimed_reward_target(role_id: String, tier: Dictionary) -> void:
 		modal = "note"
 
 
-## ---- 统一指针事件处理（支持按压、拖动、抬起与滚轮）----
+func _album_max_scroll() -> float:
+	var role_id := String(host.profile_sel)
+	var rs := state.get_active_role_state(role_id)
+	var endings: Dictionary = rs.get("scenic_endings", {})
+	var rows := int(ceil(float(endings.size()) / 2.0))
+	return maxf(0.0, float(rows) * 190.0 - 380.0)
+
+
+## ---- 统一指针事件处理（最高层弹窗优先，支持按压、拖动、抬起与滚轮）----
 func handle_input_event(event: InputEvent) -> bool:
-	if not host.detail_open or not is_active_for(host.profile_sel):
+	if not host.detail_open or not is_active_for(String(host.profile_sel)):
 		return false
 	if host.story_reader_open or host.story_list_open or host.aff_boost_pwd_open or host.boost_dialog_phase != "":
+		return false
+
+	# ---- 最高层模态优先拦截（风景 / 纪念卡预览 / 送礼确认 / 短笺）----
+	var top_modal := scenic_active or preview_card_ending != "" or modal == "present" or modal == "note"
+	if top_modal:
+		if event is InputEventMouseButton:
+			var mb_top := event as InputEventMouseButton
+			if mb_top.button_index == MOUSE_BUTTON_WHEEL_UP or mb_top.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				return true
+			if mb_top.button_index != MOUSE_BUTTON_LEFT:
+				return false
+			if mb_top.double_click:
+				return true
+			if mb_top.pressed:
+				ptr_down = true
+				handle_click(host._screen_to_game(mb_top.position))
+			else:
+				ptr_down = false
+				scroll_target = ""
+				active_slider = ""
+			return true
+		if event is InputEventScreenTouch:
+			var st_top := event as InputEventScreenTouch
+			if st_top.pressed:
+				ptr_down = true
+				handle_click(host._screen_to_game(st_top.position))
+			else:
+				ptr_down = false
+				scroll_target = ""
+				active_slider = ""
+			return true
+		if event is InputEventScreenDrag or (event is InputEventMouseMotion and ptr_down):
+			return true
 		return false
 
 	# 滚轮滚动（语音列表 / 纪念册）
@@ -793,7 +834,7 @@ func handle_input_event(event: InputEvent) -> bool:
 		if mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
 			var delta_y := -38.0 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 38.0
 			if modal == "giftbox" and giftbox_tab == "album":
-				album_scroll = maxf(0.0, album_scroll + delta_y)
+				album_scroll = clampf(album_scroll + delta_y, 0.0, _album_max_scroll())
 				return true
 			if host.detail_tab == "voice" and modal == "":
 				voice_scroll = clampf(voice_scroll + delta_y, 0.0, _voice_max_scroll())
@@ -810,9 +851,9 @@ func handle_input_event(event: InputEvent) -> bool:
 				_update_slider_at(active_slider, gpos.x)
 				return true
 			if pat_active and pat_gesture_started and not pat_gesture_settled:
-				if _point_in_head(host.profile_sel, gpos):
+				if _point_in_head(String(host.profile_sel), gpos):
 					pat_gesture_hit = true
-					_trigger_pat_success(host.profile_sel, gpos)
+					_trigger_pat_success(String(host.profile_sel), gpos)
 				ptr_last = gpos
 				return true
 			if scroll_target == "voice":
@@ -822,7 +863,7 @@ func handle_input_event(event: InputEvent) -> bool:
 				return true
 			if scroll_target == "album":
 				var dy2 := ptr_last.y - gpos.y
-				album_scroll = maxf(0.0, album_scroll + dy2)
+				album_scroll = clampf(album_scroll + dy2, 0.0, _album_max_scroll())
 				ptr_last = gpos
 				return true
 			ptr_last = gpos
@@ -860,26 +901,26 @@ func handle_input_event(event: InputEvent) -> bool:
 		# 1. 轻抚模式：一次按下至抬起计一次，支持点按或滑过头部区域
 		if pat_active:
 			pat_gesture_started = true
-			pat_gesture_hit = _point_in_head(host.profile_sel, pos)
+			pat_gesture_hit = _point_in_head(String(host.profile_sel), pos)
 			if pat_gesture_hit:
-				_trigger_pat_success(host.profile_sel, pos)
+				_trigger_pat_success(String(host.profile_sel), pos)
 			return true
-		# 2. 设置页滑条按压
+		# 2. 纪念册滚动区（仅在礼盒纪念册页且无预览弹窗时）
+		if modal == "giftbox" and giftbox_tab == "album" and preview_card_ending == "":
+			if Rect2(160, 152, 680, 396).has_point(pos):
+				scroll_target = "album"
+				return true
+		# 3. 设置页滑条按压
 		if modal == "" and not scenic_active and host.detail_tab == "setting":
 			var sl := _hit_setting_slider(pos)
 			if sl != "":
 				active_slider = sl
 				_update_slider_at(sl, pos.x)
 				return true
-		# 3. 语音列表拖动区
+		# 4. 语音列表拖动区
 		if modal == "" and not scenic_active and host.detail_tab == "voice":
 			if Rect2(218, 204, 746, 282).has_point(pos):
 				scroll_target = "voice"
-				return true
-		# 4. 纪念册拖动区
-		if modal == "giftbox" and giftbox_tab == "album":
-			if Rect2(160, 152, 680, 396).has_point(pos):
-				scroll_target = "album"
 				return true
 		# 其余点击立刻响应（保持原点击手感，且子面板屏蔽底层）
 		handle_click(pos)
@@ -1077,7 +1118,9 @@ func _handle_present_modal_click(role_id: String, pos: Vector2) -> void:
 	# 专属礼物卡
 	var ex_gift: Dictionary = DetailContent.get_role(role_id).get("exclusive_gift", {})
 	if Rect2(512, 206, 232, 126).has_point(pos):
-		gift_selected = String(ex_gift.get("id", "old_ticket"))
+		var ex_id := String(ex_gift.get("id", ""))
+		if ex_id != "":
+			gift_selected = ex_id
 		host.sfx("click")
 		return
 	# 取消
@@ -1352,7 +1395,8 @@ func _handle_setting_panel_click(role_id: String, pos: Vector2) -> void:
 	if Rect2(236, 468, 320, 36).has_point(pos):
 		var tr := state.toggle_greet_enabled(role_id)
 		if bool(tr.get("ok", false)):
-			host.set_detail_toast("已%s %s 专属主页问候" % ["开启" if bool(tr.get("enabled", true)) else "关闭", role_id])
+			var rname2 := String(DetailContent.get_role(role_id).get("name", role_id))
+			host.set_detail_toast("已%s %s 专属主页问候" % ["开启" if bool(tr.get("enabled", true)) else "关闭", rname2])
 		else:
 			host.set_detail_toast("领取 Lv.9 奖励后可开关专属问候")
 		return
@@ -1988,8 +2032,10 @@ func _draw_giftbox_modal(role_id: String) -> void:
 		host.dtext("已收集纪念卡：%d / %d（点击卡片可重看，不重复加分）" % [endings.size(), choices.size()],
 				Vector2(160, 128), 13, Color(0.82, 0.86, 0.95))
 		if endings.is_empty():
+			var rname_a := String(DetailContent.get_role(role_id).get("name", role_id))
+			var sc_title_a := String(sc.get("title", "看风景"))
 			host.dtext("还没有收集到纪念卡", Vector2(130, 290), 18, Color(0.76, 0.80, 0.92), HORIZONTAL_ALIGNMENT_CENTER, 740.0)
-			host.dtext("点击下方入口，和 Kimi 一起看月光下的窗台吧", Vector2(130, 322), 13, Color(0.65, 0.70, 0.84), HORIZONTAL_ALIGNMENT_CENTER, 740.0)
+			host.dtext("点击下方入口，和 %s 一起去「%s」看看吧" % [rname_a, sc_title_a], Vector2(130, 322), 13, Color(0.65, 0.70, 0.84), HORIZONTAL_ALIGNMENT_CENTER, 740.0)
 			host.rrect(Rect2(410, 358, 180, 42), Color("ff5f8f"), 11)
 			host.dtext("★ 一起看风景", Vector2(410, 369), 15, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 180.0)
 			return

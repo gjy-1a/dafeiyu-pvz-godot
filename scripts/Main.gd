@@ -589,13 +589,20 @@ func affection_session_add(key: String, amount: float) -> void:
 	sg[key] = float(sg.get(key, 0.0)) + amount
 
 
-## 读取存档（v2；读不到 v2 就按旧档迁移：点数保留、等级按新曲线重算）
+## 读取存档（v2；读不到 v2 就按旧档迁移：点数保留、等级按新曲线重算；损坏时自动从备份恢复）
 func load_affection() -> void:
 	var cfg := ConfigFile.new()
 	var err := cfg.load(AFFECTION_SAVE)
-	if err != OK:
-		if FileAccess.file_exists(DetailState.AFFECTION_BAK):
-			err = cfg.load(DetailState.AFFECTION_BAK)
+	var recovered := false
+	if err != OK or not cfg.has_section("pts"):
+		for fb_path in [DetailState.AFFECTION_OLD, DetailState.AFFECTION_BAK]:
+			if FileAccess.file_exists(fb_path):
+				var fb_cfg := ConfigFile.new()
+				if fb_cfg.load(fb_path) == OK and fb_cfg.has_section("pts"):
+					cfg = fb_cfg
+					err = OK
+					recovered = true
+					break
 		if err != OK:
 			return
 	for k in PLANT_ORDER:
@@ -613,14 +620,17 @@ func load_affection() -> void:
 		affection["daily"] = {"date": d, "used": used}
 	if detail_state != null:
 		detail_state.read_from_config(cfg)
-	if ver != 3:
-		# 旧档迁移：点数全部保留，等级由新曲线自动重算，写回 v3
-		affection["migrated"] = true
+	if ver != 3 or recovered:
+		# 旧档迁移或从备份恢复：点数全部保留，写回正式存档
+		if ver != 3:
+			affection["migrated"] = true
 		save_affection()
 
 
-## 原子落盘：先写临时文件并校验可读，再备份原档并替换
+## 原子落盘：写临时文件 → 校验可读与核心分区 → 原子替换备份 → rename 替换正式档（失败自动恢复）
 func save_affection_atomic() -> bool:
+	if detail_state != null and detail_state.force_save_fail:
+		return false
 	var cfg := ConfigFile.new()
 	for k in PLANT_ORDER:
 		cfg.set_value("pts", k, float(affection["pts"].get(k, 0.0)))
@@ -635,31 +645,52 @@ func save_affection_atomic() -> bool:
 			cfg.set_value("daily_used", k, true)
 	if detail_state != null:
 		detail_state.write_to_config(cfg)
-	if cfg.save(DetailState.AFFECTION_TMP) != OK:
-		return false
-	var verify := ConfigFile.new()
-	if verify.load(DetailState.AFFECTION_TMP) != OK:
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(DetailState.AFFECTION_TMP))
-		return false
 	var abs_main := ProjectSettings.globalize_path(AFFECTION_SAVE)
 	var abs_tmp := ProjectSettings.globalize_path(DetailState.AFFECTION_TMP)
 	var abs_bak := ProjectSettings.globalize_path(DetailState.AFFECTION_BAK)
-	if FileAccess.file_exists(AFFECTION_SAVE):
-		var old_bytes := FileAccess.get_file_as_bytes(AFFECTION_SAVE)
-		if old_bytes.size() > 0:
-			var fbak := FileAccess.open(DetailState.AFFECTION_BAK, FileAccess.WRITE)
-			if fbak != null:
-				fbak.store_buffer(old_bytes)
-				fbak.close()
-	# Windows 上 rename 前先移除目标或覆盖拷贝
-	var tmp_bytes := FileAccess.get_file_as_bytes(DetailState.AFFECTION_TMP)
-	var fmain := FileAccess.open(AFFECTION_SAVE, FileAccess.WRITE)
-	if fmain == null:
+	var abs_bak_tmp := abs_bak + ".tmp"
+	var abs_old := ProjectSettings.globalize_path(DetailState.AFFECTION_OLD)
+	if cfg.save(DetailState.AFFECTION_TMP) != OK:
+		if FileAccess.file_exists(DetailState.AFFECTION_TMP):
+			DirAccess.remove_absolute(abs_tmp)
 		return false
-	fmain.store_buffer(tmp_bytes)
-	fmain.close()
-	DirAccess.remove_absolute(abs_tmp)
-	var _unused_ok := abs_main != "" and abs_bak != ""
+	# 写入校验：重新读取并核对核心分区与字段完整
+	var verify := ConfigFile.new()
+	var ver_ok := verify.load(DetailState.AFFECTION_TMP) == OK \
+			and verify.has_section("pts") \
+			and verify.has_section("meta") \
+			and verify.has_section_key("meta", "tokens")
+	if ver_ok and detail_state != null:
+		ver_ok = verify.has_section("detail_meta") and verify.has_section("detail_prefs")
+	if not ver_ok:
+		DirAccess.remove_absolute(abs_tmp)
+		return false
+	# 先制作一份可恢复备份（通过 copy + rename 防止截断旧备份）
+	if FileAccess.file_exists(AFFECTION_SAVE):
+		if FileAccess.file_exists(abs_bak_tmp):
+			DirAccess.remove_absolute(abs_bak_tmp)
+		if DirAccess.copy_absolute(abs_main, abs_bak_tmp) == OK:
+			if FileAccess.file_exists(DetailState.AFFECTION_BAK):
+				DirAccess.remove_absolute(abs_bak)
+			DirAccess.rename_absolute(abs_bak_tmp, abs_bak)
+	# 通过 rename_absolute 替换正式档；Windows 下目标存在时先移走旧档再原子换入，失败即恢复旧档
+	if DirAccess.rename_absolute(abs_tmp, abs_main) == OK:
+		return true
+	if FileAccess.file_exists(DetailState.AFFECTION_OLD):
+		DirAccess.remove_absolute(abs_old)
+	if FileAccess.file_exists(AFFECTION_SAVE):
+		if DirAccess.rename_absolute(abs_main, abs_old) != OK:
+			DirAccess.remove_absolute(abs_tmp)
+			return false
+	if DirAccess.rename_absolute(abs_tmp, abs_main) != OK:
+		# 替换失败：立即恢复旧正式档
+		if FileAccess.file_exists(DetailState.AFFECTION_OLD):
+			DirAccess.rename_absolute(abs_old, abs_main)
+		if FileAccess.file_exists(DetailState.AFFECTION_TMP):
+			DirAccess.remove_absolute(abs_tmp)
+		return false
+	if FileAccess.file_exists(DetailState.AFFECTION_OLD):
+		DirAccess.remove_absolute(abs_old)
 	return true
 
 
@@ -842,29 +873,95 @@ func export_save() -> String:
 	return JSON.stringify(data)
 
 
-## 导入存档，返回 "ok" 或错误原因（导入前自动备份当前档；损坏文件不覆盖好档）
+## 校验导入 JSON 结构、版本、字段类型与必要核心字段（通过前绝不修改真实存档）
+func _validate_import_dict(d: Dictionary) -> String:
+	if String(d.get("kind", "")) != "dafeiyu-save":
+		return "格式不对"
+	if not d.has("ver"):
+		return "缺少版本号"
+	var raw_ver = d["ver"]
+	if typeof(raw_ver) != TYPE_INT and typeof(raw_ver) != TYPE_FLOAT:
+		return "版本号类型错误"
+	var ver_f := float(raw_ver)
+	var ver_i := int(ver_f)
+	if ver_f != float(ver_i) or ver_i < 1 or ver_i > 4:
+		return "版本不支持"
+	if not d.has("affection") or typeof(d["affection"]) != TYPE_DICTIONARY:
+		return "缺少核心好感数据"
+	var a: Dictionary = d["affection"]
+	if not a.has("pts") or typeof(a["pts"]) != TYPE_DICTIONARY:
+		return "缺少角色点数数据"
+	var pts: Dictionary = a["pts"]
+	if pts.is_empty():
+		return "角色点数数据为空"
+	var valid_roles := 0
+	for k in pts.keys():
+		var ks := String(k)
+		if not PLANT_ORDER.has(ks):
+			continue
+		var v = pts[k]
+		if typeof(v) != TYPE_INT and typeof(v) != TYPE_FLOAT:
+			return "角色点数类型错误"
+		var vf := float(v)
+		if is_nan(vf) or is_inf(vf) or vf < 0.0:
+			return "角色点数数值非法"
+		valid_roles += 1
+	if valid_roles == 0:
+		return "无有效角色好感记录"
+	if not a.has("tokens") or (typeof(a["tokens"]) != TYPE_INT and typeof(a["tokens"]) != TYPE_FLOAT):
+		return "缺少代币数据"
+	var tok_f := float(a["tokens"])
+	if is_nan(tok_f) or is_inf(tok_f) or tok_f < 0.0:
+		return "代币数值非法"
+	if not a.has("total_gain") or (typeof(a["total_gain"]) != TYPE_INT and typeof(a["total_gain"]) != TYPE_FLOAT):
+		return "缺少累计好感数据"
+	var tg_f := float(a["total_gain"])
+	if is_nan(tg_f) or is_inf(tg_f) or tg_f < 0.0:
+		return "累计好感数值非法"
+	if ver_i == 4:
+		if not d.has("detail") or typeof(d["detail"]) != TYPE_DICTIONARY:
+			return "v4 存档缺少详情分区"
+		var det: Dictionary = d["detail"]
+		for sub_k in ["meta", "prefs", "roles"]:
+			if det.has(sub_k) and typeof(det[sub_k]) != TYPE_DICTIONARY:
+				return "详情分区类型错误"
+	return "ok"
+
+
+## 导入存档，返回 "ok" 或错误原因（严格校验 + 体验模式禁止导入 + 失败自动回滚）
 func import_save(text: String) -> String:
+	if aff_boost_mode:
+		return "体验模式下禁止导入存档，请先关闭满级彩蛋"
 	var parsed = JSON.parse_string(text)
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return "解析失败"
 	var d: Dictionary = parsed
-	if String(d.get("kind", "")) != "dafeiyu-save" or not d.has("affection") or typeof(d["affection"]) != TYPE_DICTIONARY:
-		return "格式不对"
-	# 自动备份当前存档，避免误覆盖
+	var check_err := _validate_import_dict(d)
+	if check_err != "ok":
+		return check_err
+	# 先快照完整内存状态，写入失败时全量回滚
+	var mem_snap := {
+		"affection": affection.duplicate(true),
+		"ally_skin": ally_skin,
+		"map_type": map_type,
+		"art_style": art_style,
+		"aff_bonus": aff_bonus,
+		"start_sun": start_sun,
+		"detail_meta": detail_state.meta.duplicate(true) if detail_state != null else {},
+		"detail_prefs": detail_state.prefs.duplicate(true) if detail_state != null else {},
+		"detail_roles": detail_state.roles.duplicate(true) if detail_state != null else {},
+	}
+	# 自动备份当前正式存档，避免误覆盖
 	if FileAccess.file_exists(AFFECTION_SAVE):
-		var cur_bytes := FileAccess.get_file_as_bytes(AFFECTION_SAVE)
-		if cur_bytes.size() > 0:
-			var fb := FileAccess.open(DetailState.PRE_IMPORT_BAK, FileAccess.WRITE)
-			if fb != null:
-				fb.store_buffer(cur_bytes)
-				fb.close()
+		var abs_main := ProjectSettings.globalize_path(AFFECTION_SAVE)
+		var abs_pre := ProjectSettings.globalize_path(DetailState.PRE_IMPORT_BAK)
+		DirAccess.copy_absolute(abs_main, abs_pre)
 	var a: Dictionary = d["affection"]
-	var pts = a.get("pts", {})
-	if typeof(pts) == TYPE_DICTIONARY:
-		for k in PLANT_ORDER:
-			affection["pts"][k] = maxf(0.0, float(pts.get(k, 0.0)))
-	affection["total_gain"] = maxf(0.0, float(a.get("total_gain", 0.0)))
-	affection["tokens"] = clampi(int(a.get("tokens", 0)), 0, 999)
+	var pts: Dictionary = a["pts"]
+	for k in PLANT_ORDER:
+		affection["pts"][k] = maxf(0.0, float(pts.get(k, 0.0)))
+	affection["total_gain"] = maxf(0.0, float(a["total_gain"]))
+	affection["tokens"] = clampi(int(a["tokens"]), 0, 999)
 	var daily = a.get("daily", null)
 	if typeof(daily) == TYPE_DICTIONARY and String(daily.get("date", "")) != "":
 		var used: Dictionary = {}
@@ -873,28 +970,50 @@ func import_save(text: String) -> String:
 			for k in u2.keys():
 				used[String(k)] = true
 		affection["daily"] = {"date": String(daily["date"]), "used": used}
-	var eb = d.get("endless_best", null)
-	if typeof(eb) == TYPE_DICTIONARY:
-		save_endless_best({"time": float(eb.get("time", 0.0)), "wave": int(eb.get("wave", 0))})
+	else:
+		affection["daily"] = {"date": "", "used": {}}
+	var prev_ally := ally_skin
+	var prev_map := map_type
+	var prev_bonus := aff_bonus
 	var sk = d.get("ally_skin", null)
 	if typeof(sk) == TYPE_STRING and ALLY_NAMES.has(String(sk)):
 		ally_skin = String(sk)
-		save_ally_skin()
 	var mt = d.get("map_type", null)
 	if typeof(mt) == TYPE_STRING and (String(mt) == "water" or String(mt) == "grass"):
 		map_type = String(mt)
-		save_map_type()
 	if typeof(d.get("art_style", null)) == TYPE_STRING:
 		art_style = String(d["art_style"])
 	if typeof(d.get("aff_bonus", null)) == TYPE_BOOL:
 		aff_bonus = bool(d["aff_bonus"])
-		save_aff_bonus()
 	var ss = d.get("start_sun", null)
 	if typeof(ss) == TYPE_INT or typeof(ss) == TYPE_FLOAT:
 		start_sun = int(ss)
 	if detail_state != null:
 		detail_state.import_from_save_dict(d)
-	save_affection()
+	if not save_affection_atomic():
+		# 写盘失败：全量回滚内存状态并返回错误，绝不提示成功
+		affection = (mem_snap["affection"] as Dictionary).duplicate(true)
+		ally_skin = String(mem_snap["ally_skin"])
+		map_type = String(mem_snap["map_type"])
+		art_style = String(mem_snap["art_style"])
+		aff_bonus = bool(mem_snap["aff_bonus"])
+		start_sun = int(mem_snap["start_sun"])
+		if detail_state != null:
+			detail_state.meta = (mem_snap["detail_meta"] as Dictionary).duplicate(true)
+			detail_state.prefs = (mem_snap["detail_prefs"] as Dictionary).duplicate(true)
+			detail_state.roles = (mem_snap["detail_roles"] as Dictionary).duplicate(true)
+			detail_state.apply_audio_settings()
+		return "保存失败，已回滚原存档"
+	# 主档成功落盘后再同步附属配置
+	var eb = d.get("endless_best", null)
+	if typeof(eb) == TYPE_DICTIONARY:
+		save_endless_best({"time": float(eb.get("time", 0.0)), "wave": int(eb.get("wave", 0))})
+	if ally_skin != prev_ally:
+		save_ally_skin()
+	if map_type != prev_map:
+		save_map_type()
+	if aff_bonus != prev_bonus:
+		save_aff_bonus()
 	return "ok"
 
 
@@ -5943,6 +6062,109 @@ func run_selftest() -> void:
 	detail_state.date_override = ""
 	close_detail()
 	results.append(["Kimi 存档v4往返/v3迁移/坏档拦截/失败回滚", k_v4_rt_ok and k_bad_safe and k_v3_clean and k_rollback_ok])
+
+	# ---------- 审查修复专项回归（严格导入校验 / 原子替换恢复 / 体验模式禁导入 / 真实触摸分发）----------
+	# 1) 缺核心数据/错类型/错版本 JSON 均拒绝，且不改动原好感与代币
+	affection["pts"]["kimi"] = 555.0
+	affection["tokens"] = 4
+	save_affection()
+	var r_empty_aff := import_save(JSON.stringify({"kind": "dafeiyu-save", "ver": 3, "affection": {}}))
+	var r_no_ver := import_save(JSON.stringify({"kind": "dafeiyu-save", "affection": {"pts": {"kimi": 1}, "tokens": 0, "total_gain": 1}}))
+	var r_bad_ver := import_save(JSON.stringify({"kind": "dafeiyu-save", "ver": 99, "affection": {"pts": {"kimi": 1}, "tokens": 0, "total_gain": 1}}))
+	var r_bad_type := import_save(JSON.stringify({"kind": "dafeiyu-save", "ver": 3, "affection": {"pts": {"kimi": "oops"}, "tokens": 1, "total_gain": 1}}))
+	var r_no_tok := import_save(JSON.stringify({"kind": "dafeiyu-save", "ver": 3, "affection": {"pts": {"kimi": 1}, "total_gain": 1}}))
+	var r_v4_nodet := import_save(JSON.stringify({"kind": "dafeiyu-save", "ver": 4, "affection": {"pts": {"kimi": 1}, "tokens": 1, "total_gain": 1}}))
+	var imp_guard_ok: bool = r_empty_aff != "ok" and r_no_ver != "ok" and r_bad_ver != "ok" \
+			and r_bad_type != "ok" and r_no_tok != "ok" and r_v4_nodet != "ok" \
+			and affection_pts("kimi") == 555 and int(affection["tokens"]) == 4
+	results.append(["修复1：import_save严格校验不清空原档", imp_guard_ok])
+
+	# 2) save_affection_atomic 写失败时 import_save 回滚内存并返回错误；主档损坏时自动从 .bak 恢复
+	detail_state.force_save_fail = true
+	var r_imp_fail := import_save(JSON.stringify({"kind": "dafeiyu-save", "ver": 3, "affection": {"pts": {"kimi": 999.0}, "tokens": 9, "total_gain": 999.0}}))
+	detail_state.force_save_fail = false
+	var imp_rb_ok: bool = r_imp_fail != "ok" and affection_pts("kimi") == 555 and int(affection["tokens"]) == 4
+	# 模拟主档损坏后从 .bak 恢复
+	save_affection() # 确保 .bak 存在
+	affection["pts"]["kimi"] = 555.0
+	save_affection()
+	var f_corrupt := FileAccess.open(AFFECTION_SAVE, FileAccess.WRITE)
+	if f_corrupt != null:
+		f_corrupt.store_string("CORRUPTED_NOT_INI_DATA!!!")
+		f_corrupt.close()
+	affection["pts"]["kimi"] = 0.0
+	load_affection()
+	var bak_recover_ok: bool = affection_pts("kimi") == 555
+	results.append(["修复2：原子落盘失败回滚与损坏档自动恢复", imp_rb_ok and bak_recover_ok])
+
+	# 3) 满级彩蛋体验模式下禁止导入存档，关闭彩蛋后原真实进度完整保留
+	affection["pts"]["kimi"] = 555.0
+	affection["tokens"] = 4
+	save_affection()
+	apply_aff_boost(true)
+	var r_boost_imp := import_save(JSON.stringify({"kind": "dafeiyu-save", "ver": 3, "affection": {"pts": {"kimi": 123.0}, "tokens": 1, "total_gain": 123.0}}))
+	apply_aff_boost(false)
+	var boost_imp_ok: bool = r_boost_imp != "ok" and affection_pts("kimi") == 555 and int(affection["tokens"]) == 4
+	for fpath3 in [AFF_BOOST_SAVE, AFF_BOOST_MODE_SAVE]:
+		if FileAccess.file_exists(fpath3):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(fpath3))
+	results.append(["修复3：体验模式禁止导入且关闭后保留原档", boost_imp_ok])
+
+	# 4) 真实 InputEventScreenTouch 分发测试：纪念卡预览弹窗优先于纪念册滚动，关闭按钮有效且不误触下层；滚动上限钳位；轻抚拖动只结算一次
+	var _send_touch := func(gpos: Vector2, is_pressed: bool) -> void:
+		var tev := InputEventScreenTouch.new()
+		var tvs := Vector2(get_viewport().get_visible_rect().size)
+		var tsc := minf(tvs.x / W, tvs.y / H)
+		var toff := (tvs - Vector2(W, H) * tsc) * 0.5
+		tev.position = gpos * tsc + toff if tsc > 0.001 else gpos
+		tev.pressed = is_pressed
+		_input(tev)
+	var _send_drag := func(gpos: Vector2) -> void:
+		var tdrag := InputEventScreenDrag.new()
+		var tvs2 := Vector2(get_viewport().get_visible_rect().size)
+		var tsc2 := minf(tvs2.x / W, tvs2.y / H)
+		var toff2 := (tvs2 - Vector2(W, H) * tsc2) * 0.5
+		tdrag.position = gpos * tsc2 + toff2 if tsc2 > 0.001 else gpos
+		_input(tdrag)
+
+	profile_sel = "kimi"
+	detail_state.get_real_role_state("kimi")["scenic_endings"] = {"last_train": "2026-12-17", "unturned_night": "2026-12-18"}
+	open_detail()
+	# 触摸打开顶部礼盒 → 切到纪念册 → 触摸第一张纪念卡打开预览 → 触摸「关闭预览」按钮
+	_send_touch.call(_rect_of(DETAIL_LAYOUT["gift"] as Array).get_center(), true)
+	_send_touch.call(_rect_of(DETAIL_LAYOUT["gift"] as Array).get_center(), false)
+	_send_touch.call(Vector2(350.0, 98.0), true) # 纪念册分页
+	_send_touch.call(Vector2(350.0, 98.0), false)
+	# 在纪念册里大幅向上拖，验证 album_scroll 被钳位不超过 _album_max_scroll()
+	_send_touch.call(Vector2(400.0, 420.0), true)
+	_send_drag.call(Vector2(400.0, 80.0))
+	_send_touch.call(Vector2(400.0, 80.0), false)
+	var album_clamp_ok: bool = detail_ui.album_scroll >= 0.0 and detail_ui.album_scroll <= detail_ui._album_max_scroll()
+	# 轻点第一张纪念卡打开预览
+	_send_touch.call(Vector2(300.0, 240.0), true)
+	_send_touch.call(Vector2(300.0, 240.0), false)
+	var preview_opened: bool = detail_ui.preview_card_ending == "last_train"
+	# 真实触摸「关闭预览」按钮 (500, 486)：必须关闭预览且不误触下层纪念册卡片
+	_send_touch.call(Vector2(500.0, 486.0), true)
+	_send_touch.call(Vector2(500.0, 486.0), false)
+	var preview_closed_ok: bool = detail_ui.preview_card_ending == "" and detail_ui.modal == "giftbox"
+	# 关闭礼盒，测试轻抚单次按压滑动过头部只结算一次
+	_send_touch.call(Vector2(825.0, 96.0), true)
+	_send_touch.call(Vector2(825.0, 96.0), false)
+	detail_state.date_override = "2026-12-20"
+	affection["pts"]["kimi"] = 555.0
+	_send_touch.call(_rect_of(DETAIL_LAYOUT["interactions"][2] as Array).get_center(), true)
+	_send_touch.call(_rect_of(DETAIL_LAYOUT["interactions"][2] as Array).get_center(), false)
+	var hc2: Vector2 = detail_ui._current_head_ellipse_screen("kimi")["center"]
+	_send_touch.call(hc2 - Vector2(80.0, 0.0), true)
+	_send_drag.call(hc2)
+	_send_drag.call(hc2 + Vector2(18.0, 4.0))
+	_send_drag.call(hc2 + Vector2(36.0, -4.0))
+	_send_touch.call(hc2 + Vector2(36.0, -4.0), false)
+	var pat_drag_once_ok: bool = affection_pts("kimi") == 585 and not detail_ui.pat_active
+	detail_state.date_override = ""
+	close_detail()
+	results.append(["修复4&5：真实触摸预览关闭/滚动钳位/滑摸单次结算", album_clamp_ok and preview_opened and preview_closed_ok and pat_drag_once_ok])
 
 	# 还原累计胜利局数
 	stats_wins = wins_initial
