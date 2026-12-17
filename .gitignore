@@ -1,0 +1,21 @@
+# Godot 4 local cache & editor artifacts
+.godot/
+.import/
+export_templates/
+feature_profiles/
+script_templates/
+text_editor_themes/
+
+# Local build outputs, runtime save cache & test screenshots
+build/
+shots/
+game-data/
+
+# Temporary, backup, log, and secret files
+*.tmp
+*.bak
+*.log
+*.keystore
+*.jks
+.DS_Store
+Thumbs.db
