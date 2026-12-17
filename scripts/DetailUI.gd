@@ -401,12 +401,12 @@ func handle_action(kind: String, _extra: Dictionary = {}) -> bool:
 		return true
 
 	# 顶部礼盒：打开本角色奖励总览与纪念册
-	if kind == "gift":
+	if kind == "gift" or kind == "album":
 		stop_voice_gallery()
 		pat_active = false
 		chat_stage = ""
 		modal = "giftbox"
-		giftbox_tab = "rewards"
+		giftbox_tab = "album" if kind == "album" else "rewards"
 		album_scroll = 0.0
 		return true
 
@@ -755,11 +755,29 @@ func _scenic_skip_to_end() -> void:
 
 
 ## ---- 5. 四格奖励点击 ----
+func _role_frame_title(role_id: String) -> String:
+	var theme: Dictionary = DetailContent.get_role(role_id).get("theme", {})
+	return String(theme.get("frame_title", "夜景相框"))
+
+
+func _reward_tier_title(role_id: String, tier: Dictionary) -> String:
+	if String(tier.get("kind", "")) == "frame":
+		return _role_frame_title(role_id)
+	return String(tier.get("title", ""))
+
+
+func _reward_tier_desc(role_id: String, tier: Dictionary) -> String:
+	if String(tier.get("kind", "")) == "frame":
+		return "解锁本角色专属「%s」，可装饰已收集的纪念卡" % _role_frame_title(role_id)
+	return String(tier.get("desc", ""))
+
+
 func _handle_reward_slot_click(role_id: String, idx: int) -> void:
 	if idx < 0 or idx >= DetailContent.REWARD_TIERS.size():
 		return
 	var tier: Dictionary = DetailContent.REWARD_TIERS[idx]
 	var rid := String(tier["id"])
+	var tier_title := _reward_tier_title(role_id, tier)
 	if state.is_reward_claimed(role_id, rid):
 		_open_claimed_reward_target(role_id, tier)
 		return
@@ -771,12 +789,12 @@ func _handle_reward_slot_click(role_id: String, idx: int) -> void:
 		var res := state.claim_rewards(role_id, [rid])
 		if bool(res.get("ok", false)):
 			host.sfx("win")
-			host.set_detail_toast("已领取：%s" % String(tier["title"]))
+			host.set_detail_toast("已领取：%s" % tier_title)
 		elif String(res.get("msg", "")) != "":
 			host.set_detail_toast(String(res["msg"]))
 		return
 	var miss := state.reward_missing_pts(role_id, rid)
-	host.set_detail_toast("%s · 还差 %d 好感（Lv.%d 解锁）" % [String(tier["title"]), miss, int(tier["req_lv"])])
+	host.set_detail_toast("%s · 还差 %d 好感（Lv.%d 解锁）" % [tier_title, miss, int(tier["req_lv"])])
 
 
 func _open_claimed_reward_target(role_id: String, tier: Dictionary) -> void:
@@ -1177,13 +1195,14 @@ func _handle_giftbox_modal_click(role_id: String, pos: Vector2) -> void:
 				return
 	else:
 		# 相框开关按钮
-		if Rect2(616, 82, 166, 34).has_point(pos):
+		var frame_title := _role_frame_title(role_id)
+		if Rect2(596, 82, 186, 34).has_point(pos):
 			if not state.is_frame_unlocked(role_id):
-				host.set_detail_toast("好感 Lv.6（1100点）奖励解锁夜景相框")
+				host.set_detail_toast("好感 Lv.6（1100点）奖励解锁%s" % frame_title)
 			else:
 				var tr := state.toggle_frame(role_id)
 				if bool(tr.get("ok", false)):
-					host.set_detail_toast("夜景相框已%s" % ("开启" if bool(tr.get("enabled", false)) else "关闭"))
+					host.set_detail_toast("%s已%s" % [frame_title, "开启" if bool(tr.get("enabled", false)) else "关闭"])
 			return
 		_handle_album_list_click(pos)
 
@@ -1946,7 +1965,7 @@ func _draw_commemorative_card(role_id: String, choice: Dictionary, date_str: Str
 		var fc_in: Color = theme.get("frame_inner", Color("ffd8f0"))
 		host.rrect_border(box, fc_out, 3, 18)
 		host.rrect_border(Rect2(box.position.x + 8, box.position.y + 8, box.size.x - 16, box.size.y - 16), fc_in, 1, 14)
-		host.dtext("✦ " + String(theme.get("frame_title", "夜景相框")) + " ✦",
+		host.dtext("✦ " + _role_frame_title(role_id) + " ✦",
 				Vector2(box.position.x, box.position.y + 16), 11, fc_in, HORIZONTAL_ALIGNMENT_CENTER, box.size.x)
 	else:
 		host.rrect_border(box, Color("ff9ec4"), 2, 18)
@@ -2063,9 +2082,9 @@ func _draw_giftbox_modal(role_id: String) -> void:
 			host.rrect_border(rr, Color("ff7ea8") if can_claim else Color(0.45, 0.52, 0.78, 0.35), 1.5 if can_claim else 1, 12)
 			host.rrect(Rect2(170, row_y + 18, 54, 54), Color(col, 0.24), 10)
 			host.dtext(String(tier["icon"]), Vector2(170, row_y + 28), 24, col, HORIZONTAL_ALIGNMENT_CENTER, 54.0)
-			host.dtext("Lv.%d（%d点） · %s" % [int(tier["req_lv"]), int(tier["req_pts"]), String(tier["title"])],
+			host.dtext("Lv.%d（%d点） · %s" % [int(tier["req_lv"]), int(tier["req_pts"]), _reward_tier_title(role_id, tier)],
 					Vector2(240, row_y + 18), 16, Color.WHITE)
-			host.dtext(String(tier["desc"]), Vector2(240, row_y + 48), 13, Color(0.82, 0.86, 0.95))
+			host.dtext(_reward_tier_desc(role_id, tier), Vector2(240, row_y + 48), 13, Color(0.82, 0.86, 0.95))
 			var btn_r := Rect2(724, row_y + 26, 114, 38)
 			if claimed:
 				host.rrect(btn_r, Color(0.16, 0.36, 0.30, 0.92), 9)
@@ -2083,9 +2102,10 @@ func _draw_giftbox_modal(role_id: String) -> void:
 		var rs := state.get_active_role_state(role_id)
 		var frame_ok := state.is_frame_unlocked(role_id)
 		var frame_on := frame_ok and bool(rs.get("frame_enabled", false))
-		host.rrect(Rect2(616, 82, 166, 34), Color(0.28, 0.22, 0.50, 0.95) if frame_on else Color(0.16, 0.16, 0.28, 0.9), 9)
-		host.dtext("夜景相框：%s" % ("已开启" if frame_on else ("已关闭" if frame_ok else "Lv.6 解锁")),
-				Vector2(616, 90), 12, Color("ffd8f0") if frame_on else Color(0.80, 0.84, 0.94), HORIZONTAL_ALIGNMENT_CENTER, 166.0)
+		var frame_title := _role_frame_title(role_id)
+		host.rrect(Rect2(596, 82, 186, 34), Color(0.28, 0.22, 0.50, 0.95) if frame_on else Color(0.16, 0.16, 0.28, 0.9), 9)
+		host.dtext("%s：%s" % [frame_title, "已开启" if frame_on else ("已关闭" if frame_ok else "Lv.6 解锁")],
+				Vector2(596, 90), 12, Color("ffd8f0") if frame_on else Color(0.80, 0.84, 0.94), HORIZONTAL_ALIGNMENT_CENTER, 186.0)
 
 		var endings: Dictionary = rs.get("scenic_endings", {})
 		var sc: Dictionary = DetailContent.get_role(role_id).get("scenic", {})

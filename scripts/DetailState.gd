@@ -770,11 +770,161 @@ func reset_prefs_to_default() -> void:
 func write_to_config(cfg: ConfigFile) -> void:
 	cfg.set_value("detail_meta", "ver", int(meta.get("ver", DETAIL_DATA_VER)))
 	cfg.set_value("detail_meta", "last_settle_date", String(meta.get("last_settle_date", "")))
+	var valid_role_ids: Array = []
+	for role_id in roles.keys():
+		var rks := String(role_id)
+		if host == null or host.PLANT_ORDER.has(rks):
+			valid_role_ids.append(rks)
+	cfg.set_value("detail_meta", "roles_count", valid_role_ids.size())
 	for pk in default_prefs().keys():
 		cfg.set_value("detail_prefs", pk, prefs.get(pk, default_prefs()[pk]))
-	for role_id in roles.keys():
-		var rs := get_real_role_state(String(role_id))
-		cfg.set_value("detail_roles", String(role_id), JSON.stringify(rs))
+	for rks in valid_role_ids:
+		var rs := get_real_role_state(rks)
+		cfg.set_value("detail_roles", rks, JSON.stringify(rs))
+	cfg.set_value("detail_eof", "complete", 1)
+
+
+func verify_config_sections(cfg: ConfigFile) -> bool:
+	if not cfg.has_section("detail_meta") or not cfg.has_section("detail_prefs"):
+		return false
+	if not cfg.has_section_key("detail_meta", "ver") or not cfg.has_section_key("detail_meta", "last_settle_date"):
+		return false
+	var dm_ver = cfg.get_value("detail_meta", "ver", null)
+	if (typeof(dm_ver) != TYPE_INT and typeof(dm_ver) != TYPE_FLOAT) or int(dm_ver) != DETAIL_DATA_VER:
+		return false
+	if typeof(cfg.get_value("detail_meta", "last_settle_date", null)) != TYPE_STRING:
+		return false
+	var dp := default_prefs()
+	for pk in dp.keys():
+		if not cfg.has_section_key("detail_prefs", String(pk)):
+			return false
+		var pv = cfg.get_value("detail_prefs", String(pk), null)
+		if typeof(dp[pk]) == TYPE_BOOL:
+			if typeof(pv) != TYPE_BOOL:
+				return false
+		elif typeof(dp[pk]) == TYPE_FLOAT:
+			if typeof(pv) != TYPE_INT and typeof(pv) != TYPE_FLOAT:
+				return false
+			var pvf := float(pv)
+			if is_nan(pvf) or is_inf(pvf) or pvf < 0.0 or pvf > 1.0:
+				return false
+		elif String(pk) == "typing_speed":
+			if typeof(pv) != TYPE_STRING or not TYPING_SPEED_CPS.has(String(pv)):
+				return false
+	var actual_roles := 0
+	if cfg.has_section("detail_roles"):
+		for rk in cfg.get_section_keys("detail_roles"):
+			var rks := String(rk)
+			if host != null and not host.PLANT_ORDER.has(rks):
+				return false
+			var raw_val = cfg.get_value("detail_roles", rks, null)
+			if typeof(raw_val) != TYPE_STRING:
+				return false
+			var parsed = JSON.parse_string(String(raw_val))
+			if typeof(parsed) != TYPE_DICTIONARY:
+				return false
+			if validate_role_state_dict(rks, parsed) != "ok":
+				return false
+			actual_roles += 1
+	if cfg.has_section_key("detail_meta", "roles_count"):
+		var rc_val = cfg.get_value("detail_meta", "roles_count", -1)
+		if (typeof(rc_val) != TYPE_INT and typeof(rc_val) != TYPE_FLOAT) or int(rc_val) != actual_roles:
+			return false
+		if not cfg.has_section_key("detail_eof", "complete") or int(cfg.get_value("detail_eof", "complete", 0)) != 1:
+			return false
+	return true
+
+
+func validate_role_state_dict(_role_id: String, rs: Dictionary) -> String:
+	if rs.is_empty():
+		return "v4 角色详情数据为空"
+	var def := default_role_state()
+	for k in def.keys():
+		if not rs.has(k):
+			return "v4 角色详情缺少核心字段: " + String(k)
+		var dv = def[k]
+		var sv = rs[k]
+		var dt := typeof(dv)
+		if dt == TYPE_BOOL:
+			if typeof(sv) != TYPE_BOOL:
+				return "v4 角色详情布尔字段类型错误: " + String(k)
+		elif dt == TYPE_STRING:
+			if typeof(sv) != TYPE_STRING:
+				return "v4 角色详情字符串字段类型错误: " + String(k)
+		elif dt == TYPE_DICTIONARY:
+			if typeof(sv) != TYPE_DICTIONARY:
+				return "v4 角色详情字典字段类型错误: " + String(k)
+		elif dt == TYPE_ARRAY:
+			if typeof(sv) != TYPE_ARRAY:
+				return "v4 角色详情数组字段类型错误: " + String(k)
+		elif dt == TYPE_INT:
+			if typeof(sv) != TYPE_INT and typeof(sv) != TYPE_FLOAT:
+				return "v4 角色详情整数字段类型错误: " + String(k)
+			var sf := float(sv)
+			if is_nan(sf) or is_inf(sf) or sf < 0.0 or sf != float(int(sf)):
+				return "v4 角色详情整数字段数值非法: " + String(k)
+	var out_id := String(rs.get("outfit", ""))
+	if not ["default", "daily", "formal"].has(out_id):
+		return "v4 角色服装字段非法"
+	return "ok"
+
+
+func validate_v4_detail_dict(det: Dictionary) -> String:
+	if det.is_empty():
+		return "v4 存档详情分区为空"
+	if not det.has("ver"):
+		return "v4 详情分区缺少版本号"
+	var raw_dv = det["ver"]
+	if typeof(raw_dv) != TYPE_INT and typeof(raw_dv) != TYPE_FLOAT:
+		return "v4 详情版本号类型错误"
+	var dv_f := float(raw_dv)
+	if is_nan(dv_f) or is_inf(dv_f) or dv_f != float(int(dv_f)) or int(dv_f) != DETAIL_DATA_VER:
+		return "v4 详情版本号不支持"
+	if not det.has("meta") or typeof(det["meta"]) != TYPE_DICTIONARY:
+		return "v4 详情分区缺少 meta"
+	var m: Dictionary = det["meta"]
+	if not m.has("ver") or (typeof(m["ver"]) != TYPE_INT and typeof(m["ver"]) != TYPE_FLOAT):
+		return "v4 详情 meta 缺少 ver"
+	var mv_f := float(m["ver"])
+	if is_nan(mv_f) or is_inf(mv_f) or mv_f != float(int(mv_f)) or int(mv_f) != DETAIL_DATA_VER:
+		return "v4 详情 meta 版本非法"
+	if not m.has("last_settle_date") or typeof(m["last_settle_date"]) != TYPE_STRING:
+		return "v4 详情 meta 缺少结算日期"
+	if not det.has("prefs") or typeof(det["prefs"]) != TYPE_DICTIONARY:
+		return "v4 详情分区缺少 prefs"
+	var p: Dictionary = det["prefs"]
+	if p.is_empty():
+		return "v4 详情 prefs 为空"
+	var dp := default_prefs()
+	for pk in dp.keys():
+		if not p.has(pk):
+			return "v4 详情 prefs 缺少核心字段: " + String(pk)
+		var pv = p[pk]
+		if typeof(dp[pk]) == TYPE_BOOL:
+			if typeof(pv) != TYPE_BOOL:
+				return "v4 详情 prefs 布尔类型错误"
+		elif typeof(dp[pk]) == TYPE_FLOAT:
+			if typeof(pv) != TYPE_INT and typeof(pv) != TYPE_FLOAT:
+				return "v4 详情 prefs 音量类型错误"
+			var pvf := float(pv)
+			if is_nan(pvf) or is_inf(pvf) or pvf < 0.0 or pvf > 1.0:
+				return "v4 详情 prefs 音量数值非法"
+		elif String(pk) == "typing_speed":
+			if typeof(pv) != TYPE_STRING or not TYPING_SPEED_CPS.has(String(pv)):
+				return "v4 详情打字速度非法"
+	if not det.has("roles") or typeof(det["roles"]) != TYPE_DICTIONARY:
+		return "v4 详情分区缺少 roles"
+	var rs_map: Dictionary = det["roles"]
+	for rk in rs_map.keys():
+		var rks := String(rk)
+		if host != null and not host.PLANT_ORDER.has(rks):
+			return "v4 详情包含未知角色: " + rks
+		if typeof(rs_map[rk]) != TYPE_DICTIONARY:
+			return "v4 详情角色状态类型错误"
+		var r_err := validate_role_state_dict(rks, rs_map[rk])
+		if r_err != "ok":
+			return r_err
+	return "ok"
 
 
 func read_from_config(cfg: ConfigFile) -> void:

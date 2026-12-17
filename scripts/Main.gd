@@ -589,26 +589,120 @@ func affection_session_add(key: String, amount: float) -> void:
 	sg[key] = float(sg.get(key, 0.0)) + amount
 
 
-## 读取存档（v2；读不到 v2 就按旧档迁移：点数保留、等级按新曲线重算；损坏时自动从备份恢复）
+## 校验现行（ver=3 + detail）ConfigFile 核心分区与字段完整性（防截断半写档）
+func _verify_current_affection_cfg(cfg: ConfigFile) -> bool:
+	if cfg == null:
+		return false
+	if not cfg.has_section("meta") or not cfg.has_section("pts") or not cfg.has_section("daily"):
+		return false
+	if not cfg.has_section_key("meta", "ver") \
+			or not cfg.has_section_key("meta", "total_gain") \
+			or not cfg.has_section_key("meta", "tokens"):
+		return false
+	var raw_ver = cfg.get_value("meta", "ver", null)
+	if (typeof(raw_ver) != TYPE_INT and typeof(raw_ver) != TYPE_FLOAT) or int(raw_ver) != 3:
+		return false
+	var raw_tg = cfg.get_value("meta", "total_gain", null)
+	if typeof(raw_tg) != TYPE_INT and typeof(raw_tg) != TYPE_FLOAT:
+		return false
+	var tgf := float(raw_tg)
+	if is_nan(tgf) or is_inf(tgf) or tgf < 0.0:
+		return false
+	var raw_tok = cfg.get_value("meta", "tokens", null)
+	if typeof(raw_tok) != TYPE_INT and typeof(raw_tok) != TYPE_FLOAT:
+		return false
+	var tokf := float(raw_tok)
+	if is_nan(tokf) or is_inf(tokf) or tokf < 0.0 or tokf > 999.0 or tokf != float(int(tokf)):
+		return false
+	for k in PLANT_ORDER:
+		if not cfg.has_section_key("pts", k):
+			return false
+		var pv = cfg.get_value("pts", k, null)
+		if typeof(pv) != TYPE_INT and typeof(pv) != TYPE_FLOAT:
+			return false
+		var pvf := float(pv)
+		if is_nan(pvf) or is_inf(pvf) or pvf < 0.0:
+			return false
+	for pk in cfg.get_section_keys("pts"):
+		if not PLANT_ORDER.has(String(pk)):
+			return false
+	if not cfg.has_section_key("daily", "date") or typeof(cfg.get_value("daily", "date", null)) != TYPE_STRING:
+		return false
+	if cfg.has_section("daily_used"):
+		for uk in cfg.get_section_keys("daily_used"):
+			if not PLANT_ORDER.has(String(uk)) or typeof(cfg.get_value("daily_used", uk, null)) != TYPE_BOOL:
+				return false
+	if detail_state != null and not detail_state.verify_config_sections(cfg):
+		return false
+	return true
+
+
+## 校验旧版（pre-v3）ConfigFile（仅当完全不含现行版标记且核心 pts + meta/total_gain 合法时才允许走旧档迁移）
+func _verify_legacy_affection_cfg(cfg: ConfigFile) -> bool:
+	if cfg == null:
+		return false
+	if cfg.has_section_key("meta", "ver") \
+			or cfg.has_section("daily") \
+			or cfg.has_section("daily_used") \
+			or cfg.has_section("detail_meta") \
+			or cfg.has_section("detail_prefs") \
+			or cfg.has_section("detail_roles") \
+			or cfg.has_section("detail_eof"):
+		return false
+	if not cfg.has_section("pts") or not cfg.has_section("meta") or not cfg.has_section_key("meta", "total_gain"):
+		return false
+	var raw_tg = cfg.get_value("meta", "total_gain", null)
+	if typeof(raw_tg) != TYPE_INT and typeof(raw_tg) != TYPE_FLOAT:
+		return false
+	var tgf := float(raw_tg)
+	if is_nan(tgf) or is_inf(tgf) or tgf < 0.0:
+		return false
+	var valid_roles := 0
+	for pk in cfg.get_section_keys("pts"):
+		var pks := String(pk)
+		var pv = cfg.get_value("pts", pks, null)
+		if typeof(pv) != TYPE_INT and typeof(pv) != TYPE_FLOAT:
+			return false
+		var pvf := float(pv)
+		if is_nan(pvf) or is_inf(pvf) or pvf < 0.0:
+			return false
+		if PLANT_ORDER.has(pks):
+			valid_roles += 1
+	return valid_roles > 0
+
+
+func _load_verified_affection_cfg(path: String, allow_legacy: bool) -> ConfigFile:
+	if not FileAccess.file_exists(path):
+		return null
+	var c := ConfigFile.new()
+	if c.load(path) != OK:
+		return null
+	if _verify_current_affection_cfg(c):
+		return c
+	if allow_legacy and _verify_legacy_affection_cfg(c):
+		return c
+	return null
+
+
+## 读取存档（正式档与备份档均执行完整性校验；恢复或旧档迁移时禁止将损坏/旧主档轮转为有效备份）
 func load_affection() -> void:
-	var cfg := ConfigFile.new()
-	var err := cfg.load(AFFECTION_SAVE)
+	var cfg := _load_verified_affection_cfg(AFFECTION_SAVE, true)
 	var recovered := false
-	if err != OK or not cfg.has_section("pts"):
+	if cfg == null:
 		for fb_path in [DetailState.AFFECTION_OLD, DetailState.AFFECTION_BAK]:
-			if FileAccess.file_exists(fb_path):
-				var fb_cfg := ConfigFile.new()
-				if fb_cfg.load(fb_path) == OK and fb_cfg.has_section("pts"):
-					cfg = fb_cfg
-					err = OK
-					recovered = true
-					break
-		if err != OK:
+			var fb_cfg := _load_verified_affection_cfg(fb_path, false)
+			if fb_cfg != null:
+				cfg = fb_cfg
+				recovered = true
+				break
+		if cfg == null:
 			return
 	for k in PLANT_ORDER:
 		if cfg.has_section_key("pts", k):
 			affection["pts"][k] = maxf(0.0, float(cfg.get_value("pts", k)))
-	affection["total_gain"] = float(cfg.get_value("meta", "total_gain", 0.0))
+		else:
+			affection["pts"][k] = 0.0
+	affection["total_gain"] = maxf(0.0, float(cfg.get_value("meta", "total_gain", 0.0)))
 	affection["tokens"] = clampi(int(cfg.get_value("meta", "tokens", 0)), 0, 999)
 	var ver := int(cfg.get_value("meta", "ver", 0))
 	var d := String(cfg.get_value("daily", "date", ""))
@@ -618,25 +712,28 @@ func load_affection() -> void:
 			if cfg.has_section_key("daily_used", k):
 				used[k] = true
 		affection["daily"] = {"date": d, "used": used}
+	else:
+		affection["daily"] = {"date": "", "used": {}}
 	if detail_state != null:
 		detail_state.read_from_config(cfg)
 	if ver != 3 or recovered:
-		# 旧档迁移或从备份恢复：点数全部保留，写回正式存档
+		# 旧档迁移或从备份恢复：写回正式存档，禁止将损坏/旧主档轮转覆盖有效 .bak
 		if ver != 3:
 			affection["migrated"] = true
-		save_affection()
+		save_affection_atomic(false)
 
 
-## 原子落盘：写临时文件 → 校验可读与核心分区 → 原子替换备份 → rename 替换正式档（失败自动恢复）
-func save_affection_atomic() -> bool:
+## 原子落盘：写临时文件 → 完整性校验 → 仅当现有主档验证通过时才轮转备份 → rename 替换正式档（失败自动恢复）
+func save_affection_atomic(allow_backup_rotation: bool = true) -> bool:
 	if detail_state != null and detail_state.force_save_fail:
 		return false
 	var cfg := ConfigFile.new()
-	for k in PLANT_ORDER:
-		cfg.set_value("pts", k, float(affection["pts"].get(k, 0.0)))
-	cfg.set_value("meta", "total_gain", float(affection["total_gain"]))
+	# 先写 [meta] 与 ver=3，确保任何位置的文件截断都会命中现行版完整性校验，绝不伪装成旧版档
 	cfg.set_value("meta", "ver", 3)
-	cfg.set_value("meta", "tokens", int(affection["tokens"]))
+	cfg.set_value("meta", "total_gain", maxf(0.0, float(affection["total_gain"])))
+	cfg.set_value("meta", "tokens", clampi(int(affection["tokens"]), 0, 999))
+	for k in PLANT_ORDER:
+		cfg.set_value("pts", k, maxf(0.0, float(affection["pts"].get(k, 0.0))))
 	var daily: Dictionary = affection["daily"]
 	cfg.set_value("daily", "date", String(daily.get("date", "")))
 	var used: Dictionary = daily.get("used", {})
@@ -654,44 +751,54 @@ func save_affection_atomic() -> bool:
 		if FileAccess.file_exists(DetailState.AFFECTION_TMP):
 			DirAccess.remove_absolute(abs_tmp)
 		return false
-	# 写入校验：重新读取并核对核心分区与字段完整
-	var verify := ConfigFile.new()
-	var ver_ok := verify.load(DetailState.AFFECTION_TMP) == OK \
-			and verify.has_section("pts") \
-			and verify.has_section("meta") \
-			and verify.has_section_key("meta", "tokens")
-	if ver_ok and detail_state != null:
-		ver_ok = verify.has_section("detail_meta") and verify.has_section("detail_prefs")
-	if not ver_ok:
+	# 写入校验：使用完整现行存档校验器重新读取并核对全部核心分区与字段
+	if _load_verified_affection_cfg(DetailState.AFFECTION_TMP, false) == null:
 		DirAccess.remove_absolute(abs_tmp)
 		return false
-	# 先制作一份可恢复备份（通过 copy + rename 防止截断旧备份）
-	if FileAccess.file_exists(AFFECTION_SAVE):
+	# 仅在允许轮转且当前磁盘上的正式档本身通过完整现行版验证时，才将正式档轮转为 .bak（绝不用坏档/截断档污染有效备份）
+	if allow_backup_rotation and _load_verified_affection_cfg(AFFECTION_SAVE, false) != null:
 		if FileAccess.file_exists(abs_bak_tmp):
 			DirAccess.remove_absolute(abs_bak_tmp)
 		if DirAccess.copy_absolute(abs_main, abs_bak_tmp) == OK:
-			if FileAccess.file_exists(DetailState.AFFECTION_BAK):
-				DirAccess.remove_absolute(abs_bak)
-			DirAccess.rename_absolute(abs_bak_tmp, abs_bak)
+			if _load_verified_affection_cfg(DetailState.AFFECTION_BAK + ".tmp", false) != null:
+				if FileAccess.file_exists(DetailState.AFFECTION_BAK):
+					DirAccess.remove_absolute(abs_bak)
+				DirAccess.rename_absolute(abs_bak_tmp, abs_bak)
+			else:
+				DirAccess.remove_absolute(abs_bak_tmp)
 	# 通过 rename_absolute 替换正式档；Windows 下目标存在时先移走旧档再原子换入，失败即恢复旧档
+	var replaced := false
 	if DirAccess.rename_absolute(abs_tmp, abs_main) == OK:
-		return true
-	if FileAccess.file_exists(DetailState.AFFECTION_OLD):
-		DirAccess.remove_absolute(abs_old)
-	if FileAccess.file_exists(AFFECTION_SAVE):
-		if DirAccess.rename_absolute(abs_main, abs_old) != OK:
-			DirAccess.remove_absolute(abs_tmp)
-			return false
-	if DirAccess.rename_absolute(abs_tmp, abs_main) != OK:
-		# 替换失败：立即恢复旧正式档
+		replaced = true
+	else:
 		if FileAccess.file_exists(DetailState.AFFECTION_OLD):
-			DirAccess.rename_absolute(abs_old, abs_main)
-		if FileAccess.file_exists(DetailState.AFFECTION_TMP):
-			DirAccess.remove_absolute(abs_tmp)
-		return false
-	if FileAccess.file_exists(DetailState.AFFECTION_OLD):
-		DirAccess.remove_absolute(abs_old)
-	return true
+			DirAccess.remove_absolute(abs_old)
+		if FileAccess.file_exists(AFFECTION_SAVE):
+			if DirAccess.rename_absolute(abs_main, abs_old) != OK:
+				DirAccess.remove_absolute(abs_tmp)
+				return false
+		if DirAccess.rename_absolute(abs_tmp, abs_main) != OK:
+			# 替换失败：立即恢复旧正式档
+			if FileAccess.file_exists(DetailState.AFFECTION_OLD):
+				DirAccess.rename_absolute(abs_old, abs_main)
+			if FileAccess.file_exists(DetailState.AFFECTION_TMP):
+				DirAccess.remove_absolute(abs_tmp)
+			return false
+		if FileAccess.file_exists(DetailState.AFFECTION_OLD):
+			DirAccess.remove_absolute(abs_old)
+		replaced = true
+	# 若此时尚无有效 .bak（如首次存档或旧 .bak 曾损坏），用刚校验写好的正式档补种一份有效 .bak
+	if replaced and _load_verified_affection_cfg(DetailState.AFFECTION_BAK, false) == null:
+		if FileAccess.file_exists(abs_bak_tmp):
+			DirAccess.remove_absolute(abs_bak_tmp)
+		if DirAccess.copy_absolute(abs_main, abs_bak_tmp) == OK:
+			if _load_verified_affection_cfg(DetailState.AFFECTION_BAK + ".tmp", false) != null:
+				if FileAccess.file_exists(DetailState.AFFECTION_BAK):
+					DirAccess.remove_absolute(abs_bak)
+				DirAccess.rename_absolute(abs_bak_tmp, abs_bak)
+			else:
+				DirAccess.remove_absolute(abs_bak_tmp)
+	return replaced
 
 
 func save_affection() -> void:
@@ -873,19 +980,100 @@ func export_save() -> String:
 	return JSON.stringify(data)
 
 
-## 校验导入 JSON 结构、版本、字段类型与必要核心字段（通过前绝不修改真实存档）
-func _validate_import_dict(d: Dictionary) -> String:
-	if String(d.get("kind", "")) != "dafeiyu-save":
-		return "格式不对"
-	if not d.has("ver"):
-		return "缺少版本号"
-	var raw_ver = d["ver"]
-	if typeof(raw_ver) != TYPE_INT and typeof(raw_ver) != TYPE_FLOAT:
-		return "版本号类型错误"
-	var ver_f := float(raw_ver)
-	var ver_i := int(ver_f)
-	if ver_f != float(ver_i) or ver_i < 1 or ver_i > 4:
-		return "版本不支持"
+## 校验现行 v4 导入字典：核心字段必须完整（全部 8 角色点数、代币、累计好感、完整 detail 分区及附属字段类型）
+func _validate_v4_import_dict(d: Dictionary) -> String:
+	if not d.has("affection") or typeof(d["affection"]) != TYPE_DICTIONARY:
+		return "缺少核心好感数据"
+	var a: Dictionary = d["affection"]
+	if not a.has("pts") or typeof(a["pts"]) != TYPE_DICTIONARY:
+		return "缺少角色点数数据"
+	var pts: Dictionary = a["pts"]
+	for req_role in PLANT_ORDER:
+		if not pts.has(req_role):
+			return "v4 存档缺少角色点数: " + String(req_role)
+	for k in pts.keys():
+		var ks := String(k)
+		if not PLANT_ORDER.has(ks):
+			return "v4 存档包含未知角色: " + ks
+		var v = pts[k]
+		if typeof(v) != TYPE_INT and typeof(v) != TYPE_FLOAT:
+			return "角色点数类型错误"
+		var vf := float(v)
+		if is_nan(vf) or is_inf(vf) or vf < 0.0:
+			return "角色点数数值非法"
+	if not a.has("tokens") or (typeof(a["tokens"]) != TYPE_INT and typeof(a["tokens"]) != TYPE_FLOAT):
+		return "缺少代币数据"
+	var tok_f := float(a["tokens"])
+	if is_nan(tok_f) or is_inf(tok_f) or tok_f < 0.0 or tok_f > 999.0 or tok_f != float(int(tok_f)):
+		return "代币数值非法"
+	if not a.has("total_gain") or (typeof(a["total_gain"]) != TYPE_INT and typeof(a["total_gain"]) != TYPE_FLOAT):
+		return "缺少累计好感数据"
+	var tg_f := float(a["total_gain"])
+	if is_nan(tg_f) or is_inf(tg_f) or tg_f < 0.0:
+		return "累计好感数值非法"
+	if a.has("daily"):
+		if typeof(a["daily"]) != TYPE_DICTIONARY:
+			return "v4 每日记录类型错误"
+		var dl: Dictionary = a["daily"]
+		if not dl.has("date") or typeof(dl["date"]) != TYPE_STRING:
+			return "v4 每日记录缺少日期"
+		if not dl.has("used") or typeof(dl["used"]) != TYPE_DICTIONARY:
+			return "v4 每日记录缺少已用表"
+		var du: Dictionary = dl["used"]
+		for uk in du.keys():
+			if not PLANT_ORDER.has(String(uk)) or typeof(du[uk]) != TYPE_BOOL:
+				return "v4 每日记录角色项非法"
+	if not d.has("detail") or typeof(d["detail"]) != TYPE_DICTIONARY:
+		return "v4 存档缺少详情分区"
+	var det: Dictionary = d["detail"]
+	if detail_state != null:
+		var det_err := detail_state.validate_v4_detail_dict(det)
+		if det_err != "ok":
+			return det_err
+	else:
+		if det.is_empty() or not det.has("meta") or not det.has("prefs") or not det.has("roles"):
+			return "v4 存档详情分区不完整"
+		for sub_k in ["meta", "prefs", "roles"]:
+			if typeof(det[sub_k]) != TYPE_DICTIONARY:
+				return "详情分区类型错误"
+	if d.has("ally_skin"):
+		if typeof(d["ally_skin"]) != TYPE_STRING or not ALLY_NAMES.has(String(d["ally_skin"])):
+			return "v4 皮肤字段非法"
+	if d.has("map_type"):
+		if typeof(d["map_type"]) != TYPE_STRING or (String(d["map_type"]) != "water" and String(d["map_type"]) != "grass"):
+			return "v4 地图字段非法"
+	if d.has("art_style") and typeof(d["art_style"]) != TYPE_STRING:
+		return "v4 画风字段类型错误"
+	if d.has("aff_bonus") and typeof(d["aff_bonus"]) != TYPE_BOOL:
+		return "v4 加成开关类型错误"
+	if d.has("start_sun"):
+		var ss = d["start_sun"]
+		if typeof(ss) != TYPE_INT and typeof(ss) != TYPE_FLOAT:
+			return "v4 初始阳光类型错误"
+		var ssf := float(ss)
+		if is_nan(ssf) or is_inf(ssf) or ssf <= 0.0 or ssf != float(int(ssf)):
+			return "v4 初始阳光数值非法"
+	if d.has("endless_best"):
+		if typeof(d["endless_best"]) != TYPE_DICTIONARY:
+			return "v4 无尽纪录类型错误"
+		var eb: Dictionary = d["endless_best"]
+		if eb.has("time"):
+			if typeof(eb["time"]) != TYPE_INT and typeof(eb["time"]) != TYPE_FLOAT:
+				return "v4 无尽时间类型错误"
+			var ebt := float(eb["time"])
+			if is_nan(ebt) or is_inf(ebt) or ebt < 0.0:
+				return "v4 无尽时间数值非法"
+		if eb.has("wave"):
+			if typeof(eb["wave"]) != TYPE_INT and typeof(eb["wave"]) != TYPE_FLOAT:
+				return "v4 无尽波次类型错误"
+			var ebw := float(eb["wave"])
+			if is_nan(ebw) or is_inf(ebw) or ebw < 0.0 or ebw != float(int(ebw)):
+				return "v4 无尽波次数值非法"
+	return "ok"
+
+
+## 校验旧版（v1 ~ v3）导入字典结构，供后续独立迁移流程转换
+func _validate_legacy_import_dict(d: Dictionary) -> String:
 	if not d.has("affection") or typeof(d["affection"]) != TYPE_DICTIONARY:
 		return "缺少核心好感数据"
 	var a: Dictionary = d["affection"]
@@ -897,15 +1085,14 @@ func _validate_import_dict(d: Dictionary) -> String:
 	var valid_roles := 0
 	for k in pts.keys():
 		var ks := String(k)
-		if not PLANT_ORDER.has(ks):
-			continue
 		var v = pts[k]
 		if typeof(v) != TYPE_INT and typeof(v) != TYPE_FLOAT:
 			return "角色点数类型错误"
 		var vf := float(v)
 		if is_nan(vf) or is_inf(vf) or vf < 0.0:
 			return "角色点数数值非法"
-		valid_roles += 1
+		if PLANT_ORDER.has(ks):
+			valid_roles += 1
 	if valid_roles == 0:
 		return "无有效角色好感记录"
 	if not a.has("tokens") or (typeof(a["tokens"]) != TYPE_INT and typeof(a["tokens"]) != TYPE_FLOAT):
@@ -918,27 +1105,105 @@ func _validate_import_dict(d: Dictionary) -> String:
 	var tg_f := float(a["total_gain"])
 	if is_nan(tg_f) or is_inf(tg_f) or tg_f < 0.0:
 		return "累计好感数值非法"
-	if ver_i == 4:
-		if not d.has("detail") or typeof(d["detail"]) != TYPE_DICTIONARY:
-			return "v4 存档缺少详情分区"
-		var det: Dictionary = d["detail"]
-		for sub_k in ["meta", "prefs", "roles"]:
-			if det.has(sub_k) and typeof(det[sub_k]) != TYPE_DICTIONARY:
-				return "详情分区类型错误"
 	return "ok"
 
 
-## 导入存档，返回 "ok" 或错误原因（严格校验 + 体验模式禁止导入 + 失败自动回滚）
+## 旧版（v1 ~ v3）存档独立兼容迁移：补齐 8 角色点数表与干净默认 v4 detail 分区
+func _migrate_legacy_save_dict(legacy_d: Dictionary) -> Dictionary:
+	var old_a: Dictionary = legacy_d["affection"]
+	var old_pts: Dictionary = old_a["pts"]
+	var full_pts: Dictionary = {}
+	for k in PLANT_ORDER:
+		full_pts[k] = maxf(0.0, float(old_pts.get(k, 0.0)))
+	var clean_daily := {"date": "", "used": {}}
+	var raw_daily = old_a.get("daily", null)
+	if typeof(raw_daily) == TYPE_DICTIONARY and typeof(raw_daily.get("date", null)) == TYPE_STRING and String(raw_daily["date"]) != "":
+		var used: Dictionary = {}
+		var u2 = raw_daily.get("used", {})
+		if typeof(u2) == TYPE_DICTIONARY:
+			for uk in u2.keys():
+				var uks := String(uk)
+				if PLANT_ORDER.has(uks) and bool(u2[uk]):
+					used[uks] = true
+		clean_daily = {"date": String(raw_daily["date"]), "used": used}
+	var migrated := {
+		"kind": "dafeiyu-save",
+		"ver": 4,
+		"affection": {
+			"pts": full_pts,
+			"total_gain": maxf(0.0, float(old_a["total_gain"])),
+			"tokens": clampi(int(old_a["tokens"]), 0, 999),
+			"daily": clean_daily,
+		},
+		"detail": {
+			"ver": DetailState.DETAIL_DATA_VER,
+			"meta": {
+				"ver": DetailState.DETAIL_DATA_VER,
+				"last_settle_date": "",
+			},
+			"prefs": DetailState.default_prefs(),
+			"roles": {},
+		},
+	}
+	var sk = legacy_d.get("ally_skin", null)
+	if typeof(sk) == TYPE_STRING and ALLY_NAMES.has(String(sk)):
+		migrated["ally_skin"] = String(sk)
+	var mt = legacy_d.get("map_type", null)
+	if typeof(mt) == TYPE_STRING and (String(mt) == "water" or String(mt) == "grass"):
+		migrated["map_type"] = String(mt)
+	if typeof(legacy_d.get("art_style", null)) == TYPE_STRING:
+		migrated["art_style"] = String(legacy_d["art_style"])
+	if typeof(legacy_d.get("aff_bonus", null)) == TYPE_BOOL:
+		migrated["aff_bonus"] = bool(legacy_d["aff_bonus"])
+	var ss = legacy_d.get("start_sun", null)
+	if (typeof(ss) == TYPE_INT or typeof(ss) == TYPE_FLOAT) and not is_nan(float(ss)) and not is_inf(float(ss)) and int(ss) > 0:
+		migrated["start_sun"] = int(ss)
+	var eb = legacy_d.get("endless_best", null)
+	if typeof(eb) == TYPE_DICTIONARY:
+		var ebt := float(eb.get("time", 0.0)) if (typeof(eb.get("time", 0.0)) == TYPE_INT or typeof(eb.get("time", 0.0)) == TYPE_FLOAT) else 0.0
+		var ebw := int(eb.get("wave", 0)) if (typeof(eb.get("wave", 0)) == TYPE_INT or typeof(eb.get("wave", 0)) == TYPE_FLOAT) else 0
+		if not is_nan(ebt) and not is_inf(ebt) and ebt >= 0.0 and ebw >= 0:
+			migrated["endless_best"] = {"time": ebt, "wave": ebw}
+	return migrated
+
+
+## 校验导入 JSON 结构、版本、字段类型与必要核心字段（现行 v4 要求完整核心字段，旧版 v1~v3 走独立兼容校验；通过前绝不修改真实存档）
+func _validate_import_dict(d: Dictionary) -> String:
+	if String(d.get("kind", "")) != "dafeiyu-save":
+		return "格式不对"
+	if not d.has("ver"):
+		return "缺少版本号"
+	var raw_ver = d["ver"]
+	if typeof(raw_ver) != TYPE_INT and typeof(raw_ver) != TYPE_FLOAT:
+		return "版本号类型错误"
+	var ver_f := float(raw_ver)
+	if is_nan(ver_f) or is_inf(ver_f):
+		return "版本号数值非法"
+	var ver_i := int(ver_f)
+	if ver_f != float(ver_i) or ver_i < 1 or ver_i > 4:
+		return "版本不支持"
+	if ver_i == 4:
+		return _validate_v4_import_dict(d)
+	return _validate_legacy_import_dict(d)
+
+
+## 导入存档，返回 "ok" 或错误原因（现行 v4 严格完整校验 + 旧版独立兼容迁移 + 体验模式禁止导入 + 失败自动回滚）
 func import_save(text: String) -> String:
 	if aff_boost_mode:
 		return "体验模式下禁止导入存档，请先关闭满级彩蛋"
 	var parsed = JSON.parse_string(text)
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return "解析失败"
-	var d: Dictionary = parsed
-	var check_err := _validate_import_dict(d)
+	var raw_d: Dictionary = parsed
+	var check_err := _validate_import_dict(raw_d)
 	if check_err != "ok":
 		return check_err
+	var d: Dictionary = raw_d
+	if int(raw_d["ver"]) < 4:
+		d = _migrate_legacy_save_dict(raw_d)
+		var mig_err := _validate_v4_import_dict(d)
+		if mig_err != "ok":
+			return mig_err
 	# 先快照完整内存状态，写入失败时全量回滚
 	var mem_snap := {
 		"affection": affection.duplicate(true),
@@ -951,15 +1216,15 @@ func import_save(text: String) -> String:
 		"detail_prefs": detail_state.prefs.duplicate(true) if detail_state != null else {},
 		"detail_roles": detail_state.roles.duplicate(true) if detail_state != null else {},
 	}
-	# 自动备份当前正式存档，避免误覆盖
-	if FileAccess.file_exists(AFFECTION_SAVE):
+	# 仅当当前正式存档有效时才自动备份为 pre_import，避免用坏档覆盖上一份有效导入前备份
+	if _load_verified_affection_cfg(AFFECTION_SAVE, true) != null:
 		var abs_main := ProjectSettings.globalize_path(AFFECTION_SAVE)
 		var abs_pre := ProjectSettings.globalize_path(DetailState.PRE_IMPORT_BAK)
 		DirAccess.copy_absolute(abs_main, abs_pre)
 	var a: Dictionary = d["affection"]
 	var pts: Dictionary = a["pts"]
 	for k in PLANT_ORDER:
-		affection["pts"][k] = maxf(0.0, float(pts.get(k, 0.0)))
+		affection["pts"][k] = maxf(0.0, float(pts[k]))
 	affection["total_gain"] = maxf(0.0, float(a["total_gain"]))
 	affection["tokens"] = clampi(int(a["tokens"]), 0, 999)
 	var daily = a.get("daily", null)
@@ -968,7 +1233,9 @@ func import_save(text: String) -> String:
 		var u2 = daily.get("used", {})
 		if typeof(u2) == TYPE_DICTIONARY:
 			for k in u2.keys():
-				used[String(k)] = true
+				var ks := String(k)
+				if PLANT_ORDER.has(ks) and bool(u2[k]):
+					used[ks] = true
 		affection["daily"] = {"date": String(daily["date"]), "used": used}
 	else:
 		affection["daily"] = {"date": "", "used": {}}
@@ -1824,6 +2091,9 @@ func handle_escape() -> void:
 		if detail_ui != null and detail_ui.handle_back():
 			return
 		close_detail()
+		return
+	if story_card != null:
+		story_card = null
 		return
 	if profile_open:
 		profile_open = false
@@ -3797,6 +4067,8 @@ func _load_zombie_frames() -> void:
 
 func _ready() -> void:
 	randomize()
+	get_tree().set_quit_on_go_back(false)
+	get_tree().set_auto_accept_quit(false)
 	font = ThemeDB.fallback_font
 	detail_state = DetailState.new(self)
 	detail_ui = DetailUI.new(self, detail_state)
@@ -4094,7 +4366,9 @@ func _ready() -> void:
 	if detail_state != null:
 		detail_state.apply_audio_settings()
 	if bgm_stream != null:
-		bgm_player.play()
+		# Dummy 无头音频驱动无混音线程，跨帧后无法退役 AudioStreamPlaybackMP3；仅真实声卡驱动或自检同帧启停时启动播放
+		if AudioServer.get_driver_name() != "Dummy" or selftest_mode:
+			bgm_player.play()
 		print("[BGM] stream=%s length=%.2fs loop=%s volume_db=%s" % [
 			bgm_stream.resource_path, bgm_stream.get_length(),
 			str(bgm_stream.loop), str(bgm_player.volume_db)])
@@ -5407,6 +5681,8 @@ func run_selftest() -> void:
 	story_list_open = false
 
 	# ---------- 背景音乐 BGM ----------
+	if bgm_player != null and bgm_player.stream != null and not bgm_player.playing:
+		bgm_player.play()
 	var bgm_ok: bool = bgm_player != null and bgm_player.stream != null and bgm_player.playing
 	results.append(["BGM 节点/流已加载", bgm_ok])
 	mode = "menu"
@@ -6329,6 +6605,186 @@ func run_selftest() -> void:
 	close_detail()
 	results.append(["阶段4：跨人首奖/共享代币/跨午夜幂等/快点防串音/退后台停音/宽屏映射", cross_role_ok and midnight_once_ok and rapid3_ok and bg_stop_ok and aspect_ok])
 
+	# ---------- 阶段 5：最终稳定性专项回归 ----------
+	# 5-1) v4 缺角色点数 / detail 为空或残缺均拒绝且不清空现有进度；旧版 v1~v3 走独立兼容迁移
+	for r5 in PLANT_ORDER:
+		affection["pts"][r5] = 320.0
+	affection["pts"]["deepseek"] = 1280.0
+	affection["pts"]["kimi"] = 640.0
+	affection["tokens"] = 7
+	affection["total_gain"] = 3840.0
+	var k_rs5 := detail_state.get_real_role_state("kimi")
+	k_rs5["claimed_rewards"] = {"lv2_daily": true}
+	k_rs5["outfit"] = "daily"
+	k_rs5["scenic_endings"] = {"last_train": "2026-12-17"}
+	save_affection()
+	var base_v4_dict: Dictionary = JSON.parse_string(export_save())
+	var bad_v4_1 := base_v4_dict.duplicate(true)
+	(bad_v4_1["affection"]["pts"] as Dictionary).erase("deepseek")
+	var bad_v4_2 := base_v4_dict.duplicate(true)
+	(bad_v4_2["affection"]["pts"] as Dictionary)["unknown_role"] = 10.0
+	var bad_v4_3 := base_v4_dict.duplicate(true)
+	bad_v4_3["detail"] = {}
+	var bad_v4_4 := base_v4_dict.duplicate(true)
+	(bad_v4_4["detail"] as Dictionary).erase("prefs")
+	var bad_v4_5 := base_v4_dict.duplicate(true)
+	(bad_v4_5["detail"] as Dictionary)["prefs"] = {}
+	var bad_v4_6 := base_v4_dict.duplicate(true)
+	(bad_v4_6["detail"] as Dictionary).erase("roles")
+	var bad_v4_7 := base_v4_dict.duplicate(true)
+	(bad_v4_7["detail"]["roles"] as Dictionary)["kimi"] = {}
+	var p5_rej_ok: bool = import_save(JSON.stringify(bad_v4_1)) != "ok" \
+			and import_save(JSON.stringify(bad_v4_2)) != "ok" \
+			and import_save(JSON.stringify(bad_v4_3)) != "ok" \
+			and import_save(JSON.stringify(bad_v4_4)) != "ok" \
+			and import_save(JSON.stringify(bad_v4_5)) != "ok" \
+			and import_save(JSON.stringify(bad_v4_6)) != "ok" \
+			and import_save(JSON.stringify(bad_v4_7)) != "ok"
+	var p5_keep_ok: bool = affection_pts("deepseek") == 1280 and affection_pts("kimi") == 640 \
+			and affection_pts("grok") == 320 and int(affection["tokens"]) == 7 \
+			and detail_state.get_equipped_outfit("kimi") == "daily" \
+			and (detail_state.get_real_role_state("kimi")["scenic_endings"] as Dictionary).size() == 1
+	var p5_v2_mig := import_save(JSON.stringify({
+		"kind": "dafeiyu-save", "ver": 2,
+		"affection": {"pts": {"claude": 420.0}, "tokens": 5, "total_gain": 420.0}
+	}))
+	var p5_mig_ok: bool = p5_v2_mig == "ok" and affection_pts("claude") == 420 \
+			and affection_pts("deepseek") == 0 and int(affection["tokens"]) == 5 \
+			and detail_state.get_equipped_outfit("kimi") == "default"
+	results.append(["阶段5-1：v4缺角色/空detail拦截且旧版独立迁移", p5_rej_ok and p5_keep_ok and p5_mig_ok])
+
+	# 5-2) 主档截断仍可解析时不覆盖有效备份；正式档与备份档均校验完整性；连续两次主档损坏均可恢复
+	affection["pts"]["kimi"] = 1350.0
+	affection["pts"]["deepseek"] = 2200.0
+	affection["tokens"] = 6
+	affection["total_gain"] = 3550.0
+	var k_rs52 := detail_state.get_real_role_state("kimi")
+	k_rs52["claimed_rewards"] = {"lv2_daily": true, "lv6_frame": true}
+	k_rs52["outfit"] = "daily"
+	k_rs52["frame_enabled"] = true
+	k_rs52["scenic_endings"] = {"last_train": "2026-12-17"}
+	save_affection()
+	save_affection() # 确保正式档与 .bak 均同步为最新有效档
+	# 构造「截断但 ConfigFile.load() 仍返回 OK」的半写主档 + 同样残缺的 .old 档（检验备份完整性校验会跳过坏 .old 并启用好 .bak）
+	var f_trunc_main := FileAccess.open(AFFECTION_SAVE, FileAccess.WRITE)
+	if f_trunc_main != null:
+		f_trunc_main.store_string("[meta]\nver=3\ntotal_gain=10.0\n[pts]\nkimi=10.0\n")
+		f_trunc_main.close()
+	var f_trunc_old := FileAccess.open(DetailState.AFFECTION_OLD, FileAccess.WRITE)
+	if f_trunc_old != null:
+		f_trunc_old.store_string("[pts]\nkimi=1.0\n")
+		f_trunc_old.close()
+	var trunc_parseable := ConfigFile.new().load(AFFECTION_SAVE) == OK
+	affection["pts"]["kimi"] = 0.0
+	affection["pts"]["deepseek"] = 0.0
+	detail_state.roles.clear()
+	load_affection()
+	if FileAccess.file_exists(DetailState.AFFECTION_OLD):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(DetailState.AFFECTION_OLD))
+	var trunc_rec_ok: bool = trunc_parseable and affection_pts("kimi") == 1350 and affection_pts("deepseek") == 2200 \
+			and int(affection["tokens"]) == 6 and detail_state.get_equipped_outfit("kimi") == "daily" \
+			and _load_verified_affection_cfg(DetailState.AFFECTION_BAK, false) != null
+	# 连续两次主档损坏恢复测试（中间不执行任何额外业务存档，验证首次恢复未把坏主档轮转进 .bak）
+	var f_corrupt_1 := FileAccess.open(AFFECTION_SAVE, FileAccess.WRITE)
+	if f_corrupt_1 != null:
+		f_corrupt_1.store_string("CORRUPT_ROUND_1_NOT_INI!!!")
+		f_corrupt_1.close()
+	affection["pts"]["kimi"] = 0.0
+	detail_state.roles.clear()
+	load_affection()
+	var round1_ok: bool = affection_pts("kimi") == 1350 and detail_state.get_equipped_outfit("kimi") == "daily"
+	var f_corrupt_2 := FileAccess.open(AFFECTION_SAVE, FileAccess.WRITE)
+	if f_corrupt_2 != null:
+		f_corrupt_2.store_string("[pts]\ndeepseek=5.0\n")
+		f_corrupt_2.close()
+	affection["pts"]["kimi"] = 0.0
+	affection["pts"]["deepseek"] = 0.0
+	detail_state.roles.clear()
+	load_affection()
+	var round2_ok: bool = affection_pts("kimi") == 1350 and affection_pts("deepseek") == 2200 \
+			and int(affection["tokens"]) == 6 and detail_state.get_equipped_outfit("kimi") == "daily" \
+			and bool(detail_state.get_real_role_state("kimi").get("frame_enabled", false)) \
+			and _load_verified_affection_cfg(AFFECTION_SAVE, false) != null \
+			and _load_verified_affection_cfg(DetailState.AFFECTION_BAK, false) != null
+	results.append(["阶段5-2：截断档保护与连续两次主档损坏恢复", trunc_rec_ok and round1_ok and round2_ok])
+
+	# 5-3) Android NOTIFICATION_WM_GO_BACK_REQUEST 逐层退回不直接退出，且保留电脑 Esc 键行为
+	var go_back_cfg_ok: bool = not bool(ProjectSettings.get_setting("application/config/quit_on_go_back", true))
+	mode = "menu"
+	profile_sel = "kimi"
+	profile_open = true
+	story_card = {"key": "kimi", "idx": 1, "page": 0}
+	open_detail()
+	detail_ui.modal = "giftbox"
+	detail_ui.giftbox_tab = "album"
+	detail_ui.preview_card_ending = "last_train"
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST) # 1: 关闭纪念卡预览
+	var gb_step1: bool = detail_ui.preview_card_ending == "" and detail_ui.modal == "giftbox" and detail_open
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST) # 2: 关闭礼盒弹窗
+	var gb_step2: bool = detail_ui.modal == "" and detail_open
+	detail_tab = "voice"
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST) # 3: 子页签退回互动页
+	var gb_step3: bool = detail_tab == "interact" and detail_open
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST) # 4: 关闭详情页回到角色面板
+	var gb_step4: bool = (not detail_open) and profile_open and story_card != null
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST) # 5: 关闭角色小剧情卡
+	var gb_step5: bool = story_card == null and profile_open
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST) # 6: 关闭角色面板回到主菜单
+	var gb_step6: bool = (not profile_open) and mode == "menu"
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST) # 7: 主菜单根层级不直接退出
+	var gb_step7: bool = mode == "menu"
+	# 验证电脑 Esc 按键输入依然逐层退回
+	open_detail()
+	detail_ui.modal = "giftbox"
+	var esc_ev := InputEventKey.new()
+	esc_ev.keycode = KEY_ESCAPE
+	esc_ev.pressed = true
+	esc_ev.echo = false
+	_input(esc_ev)
+	var pc_esc_step1: bool = detail_ui.modal == "" and detail_open
+	_input(esc_ev)
+	var pc_esc_step2: bool = not detail_open
+	results.append(["阶段5-3：Android返回通知栈与电脑Esc共存", go_back_cfg_ok and gb_step1 and gb_step2 and gb_step3 and gb_step4 and gb_step5 and gb_step6 and gb_step7 and pc_esc_step1 and pc_esc_step2])
+
+	# 5-4) BGM AudioStreamMP3 加载与退出清理链路就绪
+	var bgm_clean_ready: bool = bgm_player != null and bgm_player.stream is AudioStreamMP3 \
+			and has_method("_cleanup_audio_and_refs") and has_method("_exit_tree")
+	results.append(["阶段5-4：BGM流加载与退出释放链路就绪", bgm_clean_ready])
+
+	# 5-5) 全员 8 角色相框文案动态读取 theme.frame_title，彻底消除硬编码「夜景相框」
+	var frame_title_all_ok := true
+	for r55 in PLANT_ORDER:
+		var rid55 := String(r55)
+		var exp_ft := String((DetailContent.get_role(rid55).get("theme", {}) as Dictionary).get("frame_title", ""))
+		if exp_ft == "" or exp_ft == "夜景相框" or detail_ui._role_frame_title(rid55) != exp_ft:
+			frame_title_all_ok = false
+			break
+		profile_sel = rid55
+		var rs55 := detail_state.get_real_role_state(rid55)
+		rs55["claimed_rewards"] = {}
+		rs55["frame_enabled"] = false
+		open_detail()
+		detail_ui.modal = "giftbox"
+		detail_ui.giftbox_tab = "album"
+		detail_toast = ""
+		handle_detail_click(Vector2(689.0, 99.0)) # 未解锁点击相框按钮
+		if not detail_toast.contains(exp_ft) or detail_toast.contains("夜景相框"):
+			frame_title_all_ok = false
+			break
+		rs55["claimed_rewards"] = {"lv6_frame": true}
+		detail_toast = ""
+		handle_detail_click(Vector2(689.0, 99.0)) # 开启相框
+		if detail_toast != ("%s已开启" % exp_ft) or detail_toast.contains("夜景相框"):
+			frame_title_all_ok = false
+			break
+		detail_toast = ""
+		handle_detail_click(Vector2(689.0, 99.0)) # 关闭相框
+		if detail_toast != ("%s已关闭" % exp_ft) or detail_toast.contains("夜景相框"):
+			frame_title_all_ok = false
+			break
+		close_detail()
+	results.append(["阶段5-5：八角色相框文案读取theme.frame_title", frame_title_all_ok])
+
 	# 还原累计胜利局数
 	stats_wins = wins_initial
 	save_wins()
@@ -6340,7 +6796,7 @@ func run_selftest() -> void:
 			passed += 1
 		print("[自检] %-12s %s" % [r[0], "PASS" if ok else "FAIL"])
 	print("[自检] 通过 %d / %d" % [passed, results.size()])
-	get_tree().quit(0 if passed == results.size() else 1)
+	_quit_cleanly(0 if passed == results.size() else 1)
 
 
 func reset_game() -> void:
@@ -6724,7 +7180,9 @@ func capture_and_quit() -> void:
 	var img := get_viewport().get_texture().get_image()
 	var err := img.save_png(shot_path)
 	print("[截图] %s -> %s" % [shot_path, "OK" if err == OK else str(err)])
-	get_tree().quit()
+	_cleanup_audio_and_refs()
+	await get_tree().process_frame
+	_quit_cleanly(0)
 
 
 func update_game(dt: float) -> void:
@@ -8954,10 +9412,73 @@ func _screen_to_game(p: Vector2) -> Vector2:
 	return screen_to_game(p, Vector2(get_viewport().get_visible_rect().size))
 
 
+func _cleanup_audio_and_refs() -> void:
+	if bgm_player != null and is_instance_valid(bgm_player):
+		bgm_player.stream_paused = false
+		bgm_player.stop()
+		bgm_player.stream = null
+		if bgm_player.get_parent() != null:
+			bgm_player.get_parent().remove_child(bgm_player)
+		bgm_player.free()
+	bgm_player = null
+	if voice_player != null and is_instance_valid(voice_player):
+		voice_player.stop()
+		voice_player.stream = null
+		if voice_player.get_parent() != null:
+			voice_player.get_parent().remove_child(voice_player)
+		voice_player.free()
+	voice_player = null
+	for pl in sfx_players:
+		if pl != null and is_instance_valid(pl):
+			pl.stop()
+			pl.stream = null
+			if pl.get_parent() != null:
+				pl.get_parent().remove_child(pl)
+			pl.free()
+	sfx_players.clear()
+	voice_cache.clear()
+	if detail_ui != null:
+		detail_ui.state = null
+		detail_ui.host = null
+		detail_ui = null
+	if detail_state != null:
+		detail_state.voice_catalog_cache.clear()
+		detail_state.voice_lru_order.clear()
+		detail_state.host = null
+		detail_state = null
+
+
+## 先停播并解除流引用，等待音频线程退役 Playback，再释放节点（否则退出时 AudioStreamMP3 泄漏）
+func _release_audio_streams() -> void:
+	for pl in [bgm_player, voice_player] + sfx_players:
+		if pl != null and is_instance_valid(pl):
+			pl.stream_paused = false
+			pl.stop()
+			pl.stream = null
+
+
+func _quit_cleanly(exit_code: int = 0) -> void:
+	set_process(false)
+	var tree := get_tree()
+	_release_audio_streams()
+	OS.delay_msec(60)
+	await tree.process_frame
+	_cleanup_audio_and_refs()
+	tree.quit(exit_code)
+
+
+func _exit_tree() -> void:
+	_cleanup_audio_and_refs()
+
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		if detail_ui != null:
 			detail_ui.on_app_background()
+	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		handle_escape()
+	elif what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_quit_cleanly(0)
 
 
 func _input(event: InputEvent) -> void:

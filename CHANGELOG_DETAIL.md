@@ -50,3 +50,16 @@
 
 ### 未验证项（受当前环境限制）
 - **Android 真机实测**：当前环境未连接实体 Android 手机，真机手指触控、系统物理返回键与真机扬声器外放听感尚未实机手测（已通过逻辑触摸事件、返回栈逻辑测试、全 466 条音频流解码测试与调试 APK 打包验证替代）。
+
+
+---
+
+## 阶段 5：最终稳定性修复（233 / 233 PASS）
+
+- v4 导入要求核心字段完整（8 角色点数、tokens、total_gain、detail 的 ver/meta/prefs/roles 及角色状态类型），旧版 v1~v3 走独立迁移（补齐 8 角色、干净 detail）。
+- 存档：正式档/.bak/.old 均做完整性校验；主档截断但可解析不再覆盖有效 .bak；恢复写回不轮转备份；新增连续两次主档损坏恢复测试。
+- Android NOTIFICATION_WM_GO_BACK_REQUEST 接入 handle_escape()（含小剧情卡层），quit_on_go_back=false；电脑 Esc 保持。
+- 退出时先停播/解除流引用、等待音频线程退役后再释放，--verbose 退出日志无 AudioStreamMP3 泄漏。
+- DetailUI 相框文案全部读取各角色 	heme.frame_title。
+- 新增 5 项回归（阶段5-1 ~ 5-5），总计 233 项。
+- 未验证：Android 真机返回键手感。
