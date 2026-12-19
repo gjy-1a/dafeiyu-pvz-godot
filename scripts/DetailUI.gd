@@ -1546,10 +1546,9 @@ func draw() -> void:
 			host.draw_texture_rect(bg, Rect2(0, 0, W, H), false)
 		else:
 			_draw_clean_backdrop(role_id)
-		# 若当前原画自带旧界面且正处于非 interact 页签（语音/换装/设置），干净盖住旧右侧与旧对话框，避免重影面板
+		# 若当前原画自带旧界面且正处于非 interact 页签（语音/换装/设置），用柔和全屏暗纱统一收束旧界面，避免局部黑框从面板边缘穿帮
 		if baked_ui and not scenic_active and host.detail_tab != "interact":
-			host.rrect(Rect2(692, 114, 304, 476), Color(0.068, 0.064, 0.155, 0.985), 14)
-			host.rrect(Rect2(130, 444, 480, 140), Color(0.068, 0.064, 0.155, 0.985), 14)
+			host.draw_rect(Rect2(0, 0, W, H), Color(0.035, 0.032, 0.088, 0.62))
 	else:
 		_draw_clean_backdrop(role_id)
 		var sp_tex := _load_tex_cached(String(o.get("path", "")))

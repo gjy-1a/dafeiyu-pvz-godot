@@ -2073,7 +2073,124 @@ func detail_close_rect() -> Rect2:
 	return _rect_of(DETAIL_LAYOUT["close"] as Array)
 
 
-## Esc / 安卓返回：按层级依次关闭（彩蛋对话 → 密码框 → 阅读器 → 列表 → 详情 → 角色面板）
+## 战斗内通用 UI 与特效缓存状态
+var _sb_cache: Dictionary = {}
+var _glow_tex: ImageTexture = null
+var td_path_poly: PackedVector2Array = PackedVector2Array()
+var screen_shake := 0.0
+var sun_fly_fx: Array = []
+var hover_pos := Vector2(-999.0, -999.0)
+var menu_ambient_t := 0.0
+var menu_mute_btn := Rect2(842.0, 26.0, 132.0, 34.0)
+var _td_sell_btn_rect := Rect2()
+
+## 塔防底部短名称（防止英文名/中文名丑陋截断）
+const TD_SHORT_NAMES := {
+	"deepseek": "大肥鱼",
+	"qwen": "千问",
+	"kimi": "Kimi",
+	"claude": "Claude",
+	"chatgpt": "GPT",
+	"gemini": "Gemini",
+	"grok": "Grok",
+	"glm": "GLM",
+}
+
+func pause_btn_rect() -> Rect2:
+	return Rect2(W - HOME_BTN["w"] - 102.0, H - HOME_BTN["h"] - 10.0, 84.0, HOME_BTN["h"])
+
+func td_speed_btn_rect() -> Rect2:
+	return Rect2(W - 176.0, 140.0, 74.0, 30.0)
+
+func td_sell_cost(tw: Dictionary) -> int:
+	var base := float(TD_TOWERS[String(tw["key"])]["cost"])
+	var lv := maxi(1, int(tw.get("level", 1)))
+	var spent := base
+	for l in range(1, lv):
+		spent += round(base * 0.8 * float(l))
+	return int(round(spent * 0.7))
+
+func toggle_pause() -> void:
+	if mode != "play":
+		return
+	paused = not paused
+	sfx("click")
+
+func toggle_global_mute() -> void:
+	if detail_state == null:
+		return
+	var all_muted := bool(detail_state.prefs.get("mute_bgm", false)) \
+			and bool(detail_state.prefs.get("mute_sfx", false)) \
+			and bool(detail_state.prefs.get("mute_voice", false))
+	var target := not all_muted
+	detail_state.prefs["mute_bgm"] = target
+	detail_state.prefs["mute_sfx"] = target
+	detail_state.prefs["mute_voice"] = target
+	detail_state.apply_audio_settings()
+	detail_state.commit_atomic()
+	sfx("click")
+
+func is_global_muted() -> bool:
+	if detail_state == null:
+		return false
+	return bool(detail_state.prefs.get("mute_bgm", false)) \
+			and bool(detail_state.prefs.get("mute_sfx", false))
+
+func _get_glow_tex() -> ImageTexture:
+	if _glow_tex != null:
+		return _glow_tex
+	var sz := 128
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var half := float(sz - 1) * 0.5
+	for y in sz:
+		var dy := (float(y) - half) / half
+		for x in sz:
+			var dx := (float(x) - half) / half
+			var d := sqrt(dx * dx + dy * dy)
+			var a := clampf(1.0 - d, 0.0, 1.0)
+			a = a * a * (3.0 - 2.0 * a)
+			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, a))
+	_glow_tex = ImageTexture.create_from_image(img)
+	return _glow_tex
+
+func _draw_vgrad_rect(r: Rect2, c_top: Color, c_bot: Color) -> void:
+	var pts := PackedVector2Array([
+		r.position,
+		Vector2(r.end.x, r.position.y),
+		r.end,
+		Vector2(r.position.x, r.end.y),
+	])
+	var cols := PackedColorArray([c_top, c_top, c_bot, c_bot])
+	draw_polygon(pts, cols)
+
+func _draw_hgrad_rect(r: Rect2, c_left: Color, c_right: Color) -> void:
+	var pts := PackedVector2Array([
+		r.position,
+		Vector2(r.end.x, r.position.y),
+		r.end,
+		Vector2(r.position.x, r.end.y),
+	])
+	var cols := PackedColorArray([c_left, c_right, c_right, c_left])
+	draw_polygon(pts, cols)
+
+func _row_sorted_copy(arr: Array) -> Array:
+	if arr.size() <= 1:
+		return arr
+	var ordered := true
+	var prev_row := int(arr[0]["row"])
+	for i in range(1, arr.size()):
+		var cur_row := int(arr[i]["row"])
+		if cur_row < prev_row:
+			ordered = false
+			break
+		prev_row = cur_row
+	if ordered:
+		return arr
+	var cp := arr.duplicate()
+	cp.sort_custom(func(a, b): return int(a["row"]) < int(b["row"]))
+	return cp
+
+## Esc / 安卓返回：按层级依次关闭（彩蛋对话 → 密码框 → 阅读器 → 列表 → 详情 → 小剧情卡 → 角色面板；对局中切换暂停）
 func handle_escape() -> void:
 	if boost_dialog_phase != "":
 		finish_boost_dialog()
@@ -2097,6 +2214,9 @@ func handle_escape() -> void:
 		return
 	if profile_open:
 		profile_open = false
+		return
+	if mode == "play":
+		toggle_pause()
 		return
 
 
@@ -6785,6 +6905,87 @@ func run_selftest() -> void:
 		close_detail()
 	results.append(["阶段5-5：八角色相框文案读取theme.frame_title", frame_title_all_ok])
 
+	# ---------- 阶段 6：全面优化改造专项回归 ----------
+	# 6-1) 向日葵 pulse 只在产出阳光时触发；灼烧击杀僵尸当帧不继续行走
+	level = 1
+	reset_game()
+	mode = "play"
+	sun = 1000
+	cooldowns = {}
+	var plant_ok6 := try_plant("deepseek", 2, 2)
+	var ds_p6: Dictionary = grid[2][2]
+	ds_p6["pulse"] = 0.0
+	ds_p6["t"] = 0.0
+	update_game(0.1)
+	var sun_no_idle_pulse: bool = plant_ok6 and float(ds_p6["pulse"]) <= 0.0
+	# 灼烧击杀测试
+	spawn_zombie("normal", 0.0)
+	var bz6: Dictionary = zombies[zombies.size() - 1]
+	var bz_x0 := float(bz6["x"])
+	bz6["hp"] = 1.0
+	bz6["burn_t"] = 1.0
+	bz6["burn_dps"] = 100.0
+	update_game(0.1)
+	var burn_stop_ok: bool = bool(bz6["dead"]) and absf(float(bz6["x"]) - bz_x0) < 0.01
+	results.append(["阶段6-1：向日葵脉冲修正与灼烧死亡停步", sun_no_idle_pulse and burn_stop_ok])
+
+	# 6-2) 战斗内暂停/恢复、拦截种植、Android 返回键开关暂停菜单
+	paused = false
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST)
+	var p6_paused: bool = paused and mode == "play"
+	cooldowns = {}
+	sun = 1000
+	var p6_block_plant: bool = not try_plant("qwen", 3, 3)
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST)
+	var p6_resumed: bool = (not paused) and mode == "play"
+	toggle_pause()
+	var p6_btn_resume := handle_pause_click(Vector2(W * 0.5, (H - 292.0) * 0.5 + 108.0))
+	var p6_pause_ok: bool = p6_paused and p6_block_plant and p6_resumed and p6_btn_resume and not paused
+	# 6-3) 阳光收集触发飞行弧线特效
+	suns = [{"x": 300.0, "y": 300.0, "ty": 300.0, "value": 25, "life": 0.0}]
+	sun_fly_fx.clear()
+	handle_click(Vector2(300.0, 300.0))
+	var p6_sun_fly_ok: bool = sun_fly_fx.size() == 1 and suns.is_empty()
+	update_game(0.6)
+	p6_sun_fly_ok = p6_sun_fly_ok and sun_fly_fx.is_empty()
+	results.append(["阶段6-2：战斗暂停菜单/返回键切换/阳光飞收弧线", p6_pause_ok and p6_sun_fly_ok])
+
+	# 6-4) 塔防倍速切换、短名全覆盖、拆除返还 70% 算力
+	level = 6
+	reset_game()
+	mode = "play"
+	game_speed = 1
+	var tspd_r := td_speed_btn_rect()
+	handle_td_click(tspd_r.get_center())
+	var td_spd2: bool = game_speed == 2
+	handle_td_click(tspd_r.get_center())
+	var td_spd3: bool = game_speed == 3
+	handle_td_click(tspd_r.get_center())
+	var td_spd1: bool = game_speed == 1
+	var td_names_ok: bool = TD_SHORT_NAMES.size() == TD_KEYS.size()
+	var slot0: Dictionary = td["slots"][0]
+	slot0["towers"] = [{"key": "qwen", "level": 1, "cd": 0.0}]
+	td["coins"] = 100.0
+	td["sel_slot"] = 0
+	var refund_exp := td_sell_cost(slot0["towers"][0])
+	# 计算拆除按钮位置（1 座普通塔）
+	var s_pw := 230.0
+	var s_px := W - s_pw - 12.0
+	var s_ph := 56.0 + 19.0
+	var s_py := H - s_ph - 62.0
+	handle_td_click(Vector2(s_px + 142.0 + 39.0, s_py + s_ph - 40.0 + 16.0))
+	var td_sell_ok: bool = (slot0["towers"] as Array).is_empty() and int(td["coins"]) == 100 + refund_exp and int(td["sel_slot"]) == -1
+	results.append(["阶段6-3：塔防倍速/短名/拆除返还70%", td_spd2 and td_spd3 and td_spd1 and td_names_ok and refund_exp == 70 and td_sell_ok])
+
+	# 6-5) StyleBoxFlat 缓存与发光贴图缓存就绪且可正常清空
+	var gtex6 := _get_glow_tex()
+	var cache_ok: bool = gtex6 != null and gtex6.get_width() == 128 and gtex6.get_height() == 128 \
+			and td_path_poly.size() == TD_PATH.size() + 1
+	results.append(["阶段6-4：光晕贴图缓存与TD路径折线缓存就绪", cache_ok])
+	level = 1
+	paused = false
+	mode = "menu"
+
 	# 还原累计胜利局数
 	stats_wins = wins_initial
 	save_wins()
@@ -6821,6 +7022,8 @@ func reset_game() -> void:
 		mowers.append({"row": r, "x": HOUSE_X, "run": false, "used": false})
 	boss = null
 	boss_shake = 0.0
+	screen_shake = 0.0
+	sun_fly_fx = []
 	dmg_texts = []
 	ally = null
 	vfx = []
@@ -7051,6 +7254,7 @@ func _process(delta: float) -> void:
 		story_list_esc()
 	if aff_boost_pwd_open and Input.is_action_just_pressed("ui_cancel"):
 		close_aff_boost_prompt()
+	menu_ambient_t += delta
 	if demo_mode and not demo_done and frame_count >= 3:
 		run_demo()
 	update_intro(delta)
@@ -7224,6 +7428,7 @@ func update_game(dt: float) -> void:
 
 	if boss_shake > 0.0:
 		boss_shake = maxf(0.0, boss_shake - dt * 2.0)
+		screen_shake = maxf(screen_shake, boss_shake * 0.65)
 	if boss != null:
 		update_boss(dt)
 	if is_duel():
@@ -7287,7 +7492,7 @@ func update_game(dt: float) -> void:
 						float(p["y"]) + 16.0, int(round(float(def["sun_value"]) * affection_stat_mul(String(p["key"])))))
 				affection_gain_capped(String(p["key"]), 0.4, "plant")
 				p["flash"] = 0.25
-			p["pulse"] = 0.35
+				p["pulse"] = 0.35
 		elif kind == "shooter":
 			p["cd"] = float(p["cd"]) - dt
 			var has_target := false
@@ -7298,6 +7503,7 @@ func update_game(dt: float) -> void:
 			if has_target and float(p["cd"]) <= 0.0:
 				p["cd"] = float(def["interval"])
 				p["flash"] = 0.18
+				p["kick"] = 0.12
 				var shots := int(def["shots"])
 				for s in shots:
 					projectiles.append({
@@ -7332,7 +7538,6 @@ func update_game(dt: float) -> void:
 					target["dead"] = true
 					target["death_t"] = 0.0
 					p["state"] = "chew"
-					p["chew_t"] = float(def["chew"])
 					p["flash"] = 0.3
 					p["lunge"] = 0.35
 					p["kick"] = 0.2
@@ -7430,6 +7635,7 @@ func update_game(dt: float) -> void:
 				z["death_t"] = 0.0
 				killed_total += 1
 				burst(float(z["x"]), cell_cy(int(z["row"])), Color("ff8a2a"), 8, 1.2)
+				continue
 
 		var front_x := float(z["x"]) - 22.0
 		var col := int(floor((front_x - LAWN_X) / CELL_W))
@@ -7489,12 +7695,14 @@ func update_game(dt: float) -> void:
 			if m != null:
 				if not bool(m["used"]) and not bool(m["run"]):
 					m["run"] = true
+					screen_shake = maxf(screen_shake, 0.45)
 				elif bool(m["used"]):
 					if is_duel():
 						damage_ally(float(DUEL_CFG["breach_dmg"]), "僵尸突破防线")
 						z["dead"] = true
 						z["death_t"] = 0.0
-						burst(LAWN_X + 10.0, float(z["x"]), Color("ff7a6b"), 14, 1.4)
+						burst(LAWN_X + 10.0, cell_cy(int(z["row"])), Color("ff7a6b"), 14, 1.4)
+						screen_shake = maxf(screen_shake, 0.55)
 					else:
 						mode = "lose"
 						if is_endless() and endless != null:
@@ -7517,6 +7725,14 @@ func update_game(dt: float) -> void:
 		if float(m["x"]) > W + 60.0:
 			m["run"] = false
 			m["used"] = true
+
+	# 震屏衰减 + 阳光收集飞行特效
+	if screen_shake > 0.0:
+		screen_shake = maxf(0.0, screen_shake - dt * 2.8)
+	for sf in sun_fly_fx.duplicate():
+		sf["t"] = float(sf["t"]) + dt
+		if float(sf["t"]) >= float(sf["dur"]):
+			sun_fly_fx.erase(sf)
 
 	# 阳光
 	for s in suns.duplicate():
@@ -8529,11 +8745,55 @@ func back_to_menu() -> void:
 func draw_home_button() -> void:
 	if mode != "play":
 		return
+	var pr := pause_btn_rect()
+	rrect(pr, Color(0.10, 0.14, 0.20, 0.86) if not paused else Color("ffd166"), 10)
+	rrect_border(pr, Color(1, 1, 1, 0.28) if not paused else Color("fff3b0"), 1, 10)
+	text("继续" if paused else "暂停", Vector2(pr.position.x, pr.position.y + 26.0), 15,
+			Color("1f1505") if paused else Color("dfe9f3"), HORIZONTAL_ALIGNMENT_CENTER, pr.size.x)
 	var r := home_btn_rect()
-	rrect(r, Color(0.05, 0.07, 0.10, 0.82), 10)
-	rrect_border(r, Color(1, 1, 1, 0.28), 1.5, 10)
+	rrect(r, Color(0.05, 0.07, 0.10, 0.84), 10)
+	rrect_border(r, Color(1, 1, 1, 0.28), 1, 10)
 	text("返回主页", Vector2(r.position.x, r.position.y + 26.0), 15,
 			Color("dfe9f3"), HORIZONTAL_ALIGNMENT_CENTER, r.size.x)
+
+
+func draw_pause_overlay() -> void:
+	if mode != "play" or not paused:
+		return
+	draw_rect(Rect2(0, 0, W, H), Color(0.02, 0.035, 0.06, 0.68))
+	var bw := 320.0
+	var bh := 292.0
+	var bx := (W - bw) * 0.5
+	var by := (H - bh) * 0.5
+	rrect(Rect2(bx, by, bw, bh), Color(0.09, 0.125, 0.18, 0.96), 16)
+	rrect_border(Rect2(bx, by, bw, bh), Color(0.62, 0.82, 1.0, 0.5), 2, 16)
+	dtext("游戏已暂停", Vector2(bx, by + 22.0), 24, Color("ffd93d"), HORIZONTAL_ALIGNMENT_CENTER, bw)
+	var sub_lv := "第 %d 关 · %s" % [level, String(level_cfg().get("sub", ""))]
+	dtext(sub_lv, Vector2(bx, by + 56.0), 13, Color(0.75, 0.83, 0.92), HORIZONTAL_ALIGNMENT_CENTER, bw)
+	draw_button(Vector2(W * 0.5, by + 108.0), 216.0, 42.0, "继续游戏", Color("7ed957"), Color("0e2208"), 16)
+	draw_button(Vector2(W * 0.5, by + 160.0), 216.0, 40.0, "声音：%s" % ("静音" if is_global_muted() else "开启"),
+			Color("3c4c5f"), Color("e6f0f8"), 15)
+	draw_button(Vector2(W * 0.5, by + 210.0), 216.0, 40.0, "重新开始", Color("4aa3df"), Color("06202e"), 15)
+	draw_button(Vector2(W * 0.5, by + 260.0), 216.0, 38.0, "返回主页", Color("d96262"), Color.WHITE, 15)
+
+
+func handle_pause_click(pos: Vector2) -> bool:
+	var by := (H - 292.0) * 0.5
+	if hit_button(pos, Vector2(W * 0.5, by + 108.0), 216.0, 42.0):
+		paused = false
+		sfx("click")
+		return true
+	if hit_button(pos, Vector2(W * 0.5, by + 160.0), 216.0, 40.0):
+		toggle_global_mute()
+		return true
+	if hit_button(pos, Vector2(W * 0.5, by + 210.0), 216.0, 40.0):
+		reset_game()
+		sfx("click")
+		return true
+	if hit_button(pos, Vector2(W * 0.5, by + 260.0), 216.0, 38.0):
+		back_to_menu()
+		return true
+	return true
 
 
 func draw_ally_hud() -> void:
@@ -8587,15 +8847,18 @@ func is_td() -> bool:
 	return bool(level_cfg().get("td", false))
 
 
-## 路径累计长度（只算一次）
+## 路径累计长度与折线缓存（只算一次）
 func td_path_init() -> void:
 	if not td_path_cum.is_empty():
 		return
 	td_path_len = 0.0
+	td_path_poly = PackedVector2Array()
 	for i in TD_PATH.size():
 		if i > 0:
 			td_path_len += TD_PATH[i].distance_to(TD_PATH[i - 1])
 		td_path_cum.append(td_path_len)
+		td_path_poly.append(TD_PATH[i])
+	td_path_poly.append(Vector2(float(TD_CARROT["x"]), float(TD_CARROT["y"])))
 
 
 ## 路径上第 progress 像素处的坐标
@@ -8747,6 +9010,8 @@ func update_td(dt: float) -> void:
 			aff_bubble = null
 	if float(T["base_shake"]) > 0.0:
 		T["base_shake"] = maxf(0.0, float(T["base_shake"]) - dt * 2.0)
+	if screen_shake > 0.0:
+		screen_shake = maxf(0.0, screen_shake - dt * 2.8)
 	if float(T["hurt_t"]) > 0.0:
 		T["hurt_t"] = float(T["hurt_t"]) - dt
 
@@ -8897,15 +9162,12 @@ func update_td(dt: float) -> void:
 			sfx("win")
 
 
-## 画路径（三层：深棕外框 / 土黄主体 / 浅色中线）
+## 画路径（复用缓存折线，三层：深棕外框 / 土黄主体 / 浅色中线）
 func td_stroke_path(width: float, color: Color) -> void:
-	var pts := PackedVector2Array()
-	for p in TD_PATH:
-		pts.append(p)
-	pts.append(Vector2(float(TD_CARROT["x"]), float(TD_CARROT["y"])))
-	draw_polyline(pts, color, width, true)
-	# 圆头 / 拐角补圆
-	for p2 in pts:
+	if td_path_poly.is_empty():
+		td_path_init()
+	draw_polyline(td_path_poly, color, width, true)
+	for p2 in td_path_poly:
 		draw_circle(p2, width * 0.5, color)
 
 
@@ -8915,17 +9177,15 @@ func draw_td() -> void:
 	if T == null:
 		return
 
-	# ---- 背景草地 ----
-	var steps := 16
-	for i in steps:
-		var t := float(i) / float(steps - 1)
-		draw_rect(Rect2(0, H * t, W, H / float(steps) + 1.0),
-				Color("22343f").lerp(Color("243a28"), t))
+	# ---- 无缝背景草地 ----
+	_draw_vgrad_rect(Rect2(0, 0, W, H), Color("1f323d"), Color("223a29"))
 	if lawn_tex != null:
-		draw_texture_rect(lawn_tex, Rect2(20.0, 96.0, W - 40.0, H - 116.0), true,
-				Color(1, 1, 1, 0.85))
+		draw_texture_rect(lawn_tex, Rect2(0.0, 86.0, W, H - 106.0), true,
+				Color(1, 1, 1, 0.88))
 	else:
-		draw_rect(Rect2(20.0, 96.0, W - 40.0, H - 116.0), Color("57963f"))
+		draw_rect(Rect2(0.0, 86.0, W, H - 106.0), Color("57963f"))
+	_draw_vgrad_rect(Rect2(0.0, 0.0, W, 94.0), Color("1a2834"), Color(0.10, 0.16, 0.20, 0.0))
+	_draw_vgrad_rect(Rect2(0.0, H - 96.0, W, 96.0), Color(0.06, 0.10, 0.12, 0.0), Color(0.06, 0.10, 0.12, 0.72))
 
 	# ---- 路径 ----
 	td_stroke_path(float(TD_CFG["path_w"]) + 10.0, Color(0.27, 0.21, 0.13, 0.85))
@@ -8960,7 +9220,7 @@ func draw_td() -> void:
 			text(plus_txt, Vector2(sx - 16.0, sy + 6.0), 16, plus_col,
 					HORIZONTAL_ALIGNMENT_CENTER, 32.0)
 
-	# ---- 选中塔的射程圈（每座塔一个）----
+	# ---- 选中塔的射程圈（每座塔半透明填充 + 虚线框）----
 	if int(T["sel_slot"]) >= 0:
 		var slots: Array = T["slots"]
 		var idx := int(T["sel_slot"])
@@ -8969,6 +9229,7 @@ func draw_td() -> void:
 			for tw_r in slot2["towers"]:
 				var st := td_tower_stats(tw_r, slot2)
 				var rr := float(st["range"])
+				draw_circle(Vector2(float(slot2["x"]), float(slot2["y"])), rr, Color(1.0, 0.84, 0.47, 0.08))
 				var seg := 24
 				for si_r in seg:
 					if si_r % 2 == 0:
@@ -8976,7 +9237,7 @@ func draw_td() -> void:
 					var a1 := TAU * float(si_r) / float(seg)
 					var a2 := TAU * float(si_r + 1) / float(seg)
 					draw_arc(Vector2(float(slot2["x"]), float(slot2["y"])), rr, a1, a2, 4,
-							Color(1.0, 0.84, 0.47, 0.5), 2.0, true)
+							Color(1.0, 0.84, 0.47, 0.58), 2.0, true)
 
 	# ---- 塔（强化位两座并排，各缩 0.84）----
 	for slot in T["slots"]:
@@ -9143,12 +9404,19 @@ func draw_td() -> void:
 			Vector2(cx0 - 60.0, cy0 - 82.0), 12, Color("dfe9f3"),
 			HORIZONTAL_ALIGNMENT_CENTER, 120.0)
 
-	# ---- HUD：算力 ----
-	rrect(Rect2(W - 176.0, 100.0, 160.0, 34.0), Color(0.04, 0.063, 0.094, 0.82), 10)
-	text("算力 %d" % int(floor(float(T["coins"]))), Vector2(W - 176.0, 124.0), 18,
+	# ---- HUD：算力 + 倍速 ----
+	rrect(Rect2(W - 176.0, 96.0, 160.0, 34.0), Color(0.04, 0.063, 0.094, 0.86), 10)
+	rrect_border(Rect2(W - 176.0, 96.0, 160.0, 34.0), Color(1.0, 0.82, 0.4, 0.4), 1, 10)
+	text("算力 %d" % int(floor(float(T["coins"]))), Vector2(W - 176.0, 120.0), 18,
 			Color("ffd166"), HORIZONTAL_ALIGNMENT_RIGHT, 148.0)
+	var tspd := td_speed_btn_rect()
+	rrect(tspd, Color(0.14, 0.22, 0.30, 0.88) if game_speed == 1 else Color("ffd166"), 9)
+	rrect_border(tspd, Color(1, 0.9, 0.7, 0.45), 1, 9)
+	text("%dx" % game_speed, Vector2(tspd.position.x, tspd.position.y + 20.0), 14,
+			Color("2a1a05") if game_speed > 1 else Color("f6e7c8"), HORIZONTAL_ALIGNMENT_CENTER, tspd.size.x)
 	# 波次
-	rrect(Rect2(W * 0.5 - 120.0, 100.0, 240.0, 34.0), Color(0.04, 0.063, 0.094, 0.82), 10)
+	rrect(Rect2(W * 0.5 - 120.0, 96.0, 240.0, 34.0), Color(0.04, 0.063, 0.094, 0.86), 10)
+	rrect_border(Rect2(W * 0.5 - 120.0, 96.0, 240.0, 34.0), Color(0.55, 0.78, 1.0, 0.35), 1, 10)
 	var wave_n := int(T["wave"])
 	var label := ""
 	if wave_n >= int(TD_CFG["waves"]):
@@ -9157,7 +9425,7 @@ func draw_td() -> void:
 		label = "第 %d / %d 波" % [maxi(1, wave_n), int(TD_CFG["waves"])]
 		if wave_n < int(TD_CFG["waves"]):
 			label += "  (%ds)" % int(maxf(0.0, float(T["wave_t"])))
-	text(label, Vector2(W * 0.5 - 120.0, 123.0), 15, Color("dfe9f3"),
+	text(label, Vector2(W * 0.5 - 120.0, 119.0), 15, Color("dfe9f3"),
 			HORIZONTAL_ALIGNMENT_CENTER, 240.0)
 
 	# ---- 卡片条 ----
@@ -9165,13 +9433,15 @@ func draw_td() -> void:
 	var bar_x := float(cards[0]["x"]) - 8.0
 	var bar_y := float(cards[0]["y"]) - 8.0
 	rrect(Rect2(bar_x, bar_y, float(cards.size()) * 82.0 + 8.0, 80.0),
-			Color(0.03, 0.047, 0.07, 0.55), 12)
+			Color(0.03, 0.047, 0.07, 0.68), 12)
+	rrect_border(Rect2(bar_x, bar_y, float(cards.size()) * 82.0 + 8.0, 80.0),
+			Color(1, 1, 1, 0.14), 1, 12)
 	for c in cards:
 		var def: Dictionary = TD_TOWERS[String(c["key"])]
 		var c_on := String(T["sel_key"]) == String(c["key"])
 		var afford := gm_mode or float(T["coins"]) >= float(def["cost"])
 		rrect(Rect2(float(c["x"]), float(c["y"]), float(c["w"]), float(c["h"])),
-				Color(1.0, 0.82, 0.4, 0.92) if c_on else Color(0.12, 0.16, 0.22, 0.92), 10)
+				Color(1.0, 0.82, 0.4, 0.94) if c_on else Color(0.12, 0.16, 0.22, 0.92), 10)
 		rrect_border(Rect2(float(c["x"]), float(c["y"]), float(c["w"]), float(c["h"])),
 				Color("fff3b0") if c_on else Color(1, 1, 1, 0.16), 3 if c_on else 1, 10)
 		var card_tex: Texture2D = tex.get(String(c["key"]), null)
@@ -9181,16 +9451,14 @@ func draw_td() -> void:
 			draw_texture_rect(card_tex, Rect2(float(c["cx"]) - iw * 0.5, float(c["y"]) + 3.0, iw, ih),
 					false, Color(1, 1, 1, 1.0 if afford else 0.45))
 		var ccol := (Color("2a1e05") if c_on else Color("dfe9f3")) if afford else Color("7a8798")
-		text(str(int(def["cost"])), Vector2(float(c["cx"]) - 38.0, float(c["y"]) + 48.0), 12, ccol,
+		text(str(int(def["cost"])), Vector2(float(c["cx"]) - 38.0, float(c["y"]) + 47.0), 11, ccol,
 				HORIZONTAL_ALIGNMENT_CENTER, 76.0)
-		var pdef: Dictionary = PLANTS.get(String(c["key"]), {})
-		var pname := String(pdef.get("name", String(c["key"])))
-		if pname.length() > 3:
-			pname = pname.substr(0, 3)
+		var pname := String(TD_SHORT_NAMES.get(String(c["key"]), String(c["key"])))
 		text(pname, Vector2(float(c["cx"]) - 38.0, float(c["y"]) + 60.0), 11, ccol,
 				HORIZONTAL_ALIGNMENT_CENTER, 76.0)
 
-	# ---- 选中塔信息 + 升级按钮（强化位显示两座）----
+	# ---- 选中塔信息 + 升级 / 拆除按钮（贴在底部右侧，避开萝卜血条）----
+	_td_sell_btn_rect = Rect2()
 	if int(T["sel_slot"]) >= 0:
 		var slots2: Array = T["slots"]
 		var si := int(T["sel_slot"])
@@ -9200,43 +9468,60 @@ func draw_td() -> void:
 			if not towers_c.is_empty():
 				var up := td_upgrade_rect()
 				var rows := towers_c.size() + (1 if bool(slot3.get("boost", false)) else 0)
-				var panel_h := 66.0 + float(rows) * 20.0
-				rrect(Rect2(up.position.x - 14.0, up.position.y - panel_h + 44.0,
-						up.size.x + 28.0, panel_h + 52.0), Color(0.04, 0.063, 0.094, 0.88), 12)
-				var ty := up.position.y - panel_h + 62.0
+				var panel_w := 230.0
+				var panel_x := W - panel_w - 12.0
+				var panel_h := 56.0 + float(rows) * 19.0
+				var panel_y := H - panel_h - 62.0
+				rrect(Rect2(panel_x, panel_y, panel_w, panel_h), Color(0.04, 0.063, 0.094, 0.92), 12)
+				rrect_border(Rect2(panel_x, panel_y, panel_w, panel_h), Color(0.62, 0.85, 0.56, 0.45), 1, 12)
+				var ty := panel_y + 18.0
 				if bool(slot3.get("boost", false)):
 					text("强化塔位 · 双塔 +10% 伤害",
-							Vector2(up.position.x, ty), 12, Color("ffd166"))
-					ty += 20.0
+							Vector2(panel_x + 12.0, ty), 11, Color("ffd166"))
+					ty += 19.0
 				for tw_r2 in towers_c:
 					var st2 := td_tower_stats(tw_r2, slot3)
-					var pdef_r: Dictionary = PLANTS.get(String(tw_r2["key"]), {})
-					var nm_r := String(pdef_r.get("name", String(tw_r2["key"])))
+					var nm_r := String(TD_SHORT_NAMES.get(String(tw_r2["key"]), String(tw_r2["key"])))
 					text(nm_r + " Lv." + str(int(tw_r2.get("level", 1))),
-							Vector2(up.position.x, ty), 13, Color("dfe9f3"))
+							Vector2(panel_x + 12.0, ty), 12, Color("dfe9f3"))
 					text("伤害 %d · 射程 %d" % [int(round(float(st2["dmg"]))), int(round(float(st2["range"])))],
-							Vector2(up.position.x + 96.0, ty), 11, Color(0.67, 0.75, 0.82))
-					ty += 20.0
+							Vector2(panel_x + 92.0, ty), 11, Color(0.67, 0.75, 0.82))
+					ty += 19.0
 				var target = td_weakest_tower(slot3)
 				var maxed := target != null and int(target.get("level", 1)) >= 3
-				rrect(up, Color(0.24, 0.28, 0.34, 0.9) if maxed else Color(0.49, 0.85, 0.34, 0.92), 10)
+				var btn_y := panel_y + panel_h - 40.0
+				var up_r := Rect2(panel_x + 10.0, btn_y, 124.0, 32.0)
+				rrect(up_r, Color(0.24, 0.28, 0.34, 0.9) if maxed else Color(0.49, 0.85, 0.34, 0.94), 8)
 				var ulabel := "已满级" if maxed else ("升级 (%s)" % str(td_upgrade_cost(target)))
-				text(ulabel, Vector2(up.position.x, up.position.y + 26.0), 15,
+				text(ulabel, Vector2(up_r.position.x, up_r.position.y + 21.0), 13,
 						Color("9fb0c2") if maxed else Color("12220a"),
-						HORIZONTAL_ALIGNMENT_CENTER, up.size.x)
+						HORIZONTAL_ALIGNMENT_CENTER, up_r.size.x)
+				var sell_tw = towers_c[towers_c.size() - 1]
+				var sell_val := td_sell_cost(sell_tw)
+				_td_sell_btn_rect = Rect2(panel_x + 142.0, btn_y, 78.0, 32.0)
+				rrect(_td_sell_btn_rect, Color(0.62, 0.22, 0.22, 0.92), 8)
+				text("拆 +%d" % sell_val, Vector2(_td_sell_btn_rect.position.x, _td_sell_btn_rect.position.y + 21.0), 12,
+						Color("ffe4e4"), HORIZONTAL_ALIGNMENT_CENTER, _td_sell_btn_rect.size.x)
+				# 同步 up 热区提示兼容
+				var _unused_up := up
 
 	draw_home_button()
 	draw_affection_bar()
 	draw_banner()
 	draw_aff_update()
 	draw_aff_bubble()
+	draw_pause_overlay()
 	draw_overlays()
 
 
-## 塔防点击：卡片 / 升级 / 塔位
+## 塔防点击：倍速 / 卡片 / 升级 / 拆除 / 塔位
 func handle_td_click(p: Vector2) -> void:
 	var T = td
 	if T == null:
+		return
+	if td_speed_btn_rect().has_point(p):
+		game_speed = 2 if game_speed == 1 else (3 if game_speed == 2 else 1)
+		sfx("click")
 		return
 	# 卡片
 	for c in td_card_layout():
@@ -9246,16 +9531,36 @@ func handle_td_click(p: Vector2) -> void:
 			T["sel_slot"] = -1
 			sfx("click")
 			return
-	# 升级按钮（升最弱那座，且未满级才响应）
+	# 升级 / 拆除按钮
 	if int(T["sel_slot"]) >= 0:
 		var slots_a: Array = T["slots"]
 		var si2 := int(T["sel_slot"])
 		if si2 < slots_a.size():
 			var slot_u: Dictionary = slots_a[si2]
-			var tgt = td_weakest_tower(slot_u)
-			if tgt != null and int(tgt.get("level", 1)) < 3 and td_upgrade_rect().has_point(p):
-				td_upgrade(slot_u)
-				return
+			var tw_list: Array = slot_u["towers"]
+			if not tw_list.is_empty():
+				var rows_u := tw_list.size() + (1 if bool(slot_u.get("boost", false)) else 0)
+				var pw_u := 230.0
+				var px_u := W - pw_u - 12.0
+				var ph_u := 56.0 + float(rows_u) * 19.0
+				var py_u := H - ph_u - 62.0
+				var by_u := py_u + ph_u - 40.0
+				var up_hit := Rect2(px_u + 10.0, by_u, 124.0, 32.0)
+				var sell_hit := Rect2(px_u + 142.0, by_u, 78.0, 32.0)
+				var tgt = td_weakest_tower(slot_u)
+				if tgt != null and int(tgt.get("level", 1)) < 3 and (up_hit.has_point(p) or td_upgrade_rect().has_point(p)):
+					td_upgrade(slot_u)
+					return
+				if sell_hit.has_point(p):
+					var rem_tw: Dictionary = tw_list.pop_back()
+					var refund := td_sell_cost(rem_tw)
+					if not gm_mode:
+						T["coins"] = float(T["coins"]) + float(refund)
+					add_floating_text(float(slot_u["x"]), float(slot_u["y"]) - 42.0, "+%d 算力" % refund, Color("ffd166"))
+					sfx("shovel")
+					if tw_list.is_empty():
+						T["sel_slot"] = -1
+					return
 	# 塔位
 	for slot in T["slots"]:
 		if p.distance_to(Vector2(float(slot["x"]), float(slot["y"]))) <= float(TD_CFG["slot_r"]) + 10.0:
@@ -9355,6 +9660,7 @@ func explode(p: Dictionary) -> void:
 	var def: Dictionary = p["def"]
 	sfx("boom")
 	if String(def["kind"]) == "rowbomb":
+		screen_shake = maxf(screen_shake, 0.72)
 		for z in zombies:
 			if not z["dead"] and int(z["row"]) == int(p["row"]):
 				damage_zombie(z, round(float(def["dmg"]) * endless_plant_dmg_mul()), String(p["key"]))
@@ -9364,6 +9670,7 @@ func explode(p: Dictionary) -> void:
 		banner_text = "Grok 烧穿了这一行！"
 		banner_time = 1.2
 	else:
+		screen_shake = maxf(screen_shake, 0.78)
 		var r := float(def["radius"]) * CELL_W
 		for z in zombies:
 			if z["dead"]:
@@ -9437,6 +9744,8 @@ func _cleanup_audio_and_refs() -> void:
 			pl.free()
 	sfx_players.clear()
 	voice_cache.clear()
+	_sb_cache.clear()
+	_glow_tex = null
 	if detail_ui != null:
 		detail_ui.state = null
 		detail_ui.host = null
@@ -9482,10 +9791,16 @@ func _notification(what: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo \
-			and event.keycode == KEY_ESCAPE:
-		handle_escape()
+	if event is InputEventMouseMotion:
+		hover_pos = _screen_to_game((event as InputEventMouseMotion).position)
 		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_ESCAPE:
+			handle_escape()
+			return
+		if mode == "play" and (event.keycode == KEY_P or event.keycode == KEY_SPACE):
+			toggle_pause()
+			return
 	if detail_open and detail_ui != null and detail_ui.handle_input_event(event):
 		return
 	var pos := Vector2.ZERO
@@ -9533,8 +9848,18 @@ func handle_click(pos: Vector2) -> void:
 		skip_intro()
 		sfx("click")
 		return
-	# 对局内：返回主页（优先级最高）
+	# 对局内：暂停按钮 / 暂停弹窗 / 返回主页（优先级最高）
 	if mode == "play":
+		if paused:
+			if pause_btn_rect().has_point(pos):
+				paused = false
+				sfx("click")
+				return
+			handle_pause_click(pos)
+			return
+		if pause_btn_rect().has_point(pos):
+			toggle_pause()
+			return
 		var hr := home_btn_rect()
 		if hit_button(pos, hr.position + hr.size * 0.5, hr.size.x + 8.0, hr.size.y + 8.0):
 			back_to_menu()
@@ -9568,7 +9893,7 @@ func handle_click(pos: Vector2) -> void:
 				profile_open = false
 				return
 			# 底部按钮：送心意 / 导出 / 导入
-			var btn_y2 := py0 + ph - 24.0
+			var btn_y2 := py0 + ph - 28.0
 			if hit_button(pos, Vector2(px0 + 84.0, btn_y2), 120.0, 26.0):
 				send_heart(profile_sel)
 				return
@@ -9631,12 +9956,14 @@ func handle_click(pos: Vector2) -> void:
 					sfx("click")
 					return
 			return
-		# 角色设定按钮
+		# 角色设定按钮 / 全局静音 / 重看开场
 		if hit_button(pos, Vector2(W - 92.0, H * 0.30), 132.0, 40.0):
 			profile_open = true
 			sfx("click")
 			return
-		# 重看开场
+		if menu_mute_btn.has_point(pos):
+			toggle_global_mute()
+			return
 		if hit_button(pos, Vector2(W - 92.0, H * 0.30 + 64.0), 132.0, 26.0):
 			intro_seen_set(false)
 			start_intro()
@@ -9699,7 +10026,7 @@ func handle_click(pos: Vector2) -> void:
 				save_zombie_skin()
 				sfx("click")
 				return
-		# 第四关：我方 Boss 形象选择（要在普通/开挂按钮判定之前）		# 第四关：我方 Boss 形象选择（要在普通/开挂按钮判定之前）
+		# 第四关：我方 Boss 形象选择（要在普通/开挂按钮判定之前）
 		if level == 4:
 			var sk_y := H * 0.86 + 58.0
 			var sk_clk_list := ally_skin_list_for_tab()
@@ -9774,10 +10101,15 @@ func handle_click(pos: Vector2) -> void:
 				return
 		return
 
-	# 收集阳光
+	# 收集阳光（触发飞向顶栏阳光计数的平滑弧线）
 	for s in suns.duplicate():
-		if Vector2(float(s["x"]), float(s["y"])).distance_to(pos) < 30.0:
+		if Vector2(float(s["x"]), float(s["y"])).distance_to(pos) < 34.0:
 			sun += int(s["value"])
+			sun_fly_fx.append({
+				"sx": float(s["x"]), "sy": float(s["y"]),
+				"tx": 22.0, "ty": SEEDBAR_H * 0.5,
+				"t": 0.0, "dur": 0.42,
+			})
 			suns.erase(s)
 			sfx("sun")
 			burst(float(s["x"]), float(s["y"]), Color("ffe066"), 8, 1.0)
@@ -9807,27 +10139,41 @@ func hit_button(pos: Vector2, center: Vector2, w: float, h: float) -> bool:
 # 十二、绘制辅助
 # ============================================================
 
-## 绘制圆角矩形（实心）
+## 绘制圆角矩形（实心，复用 StyleBoxFlat 缓存避免每帧大量堆分配）
 func rrect(r: Rect2, color: Color, radius: float = 7.0) -> void:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = color
-	sb.corner_radius_top_left = int(radius)
-	sb.corner_radius_top_right = int(radius)
-	sb.corner_radius_bottom_left = int(radius)
-	sb.corner_radius_bottom_right = int(radius)
+	var ri := int(radius)
+	var key := "f:%d:%d" % [color.to_rgba32(), ri]
+	var sb: StyleBoxFlat = _sb_cache.get(key, null)
+	if sb == null:
+		if _sb_cache.size() > 512:
+			_sb_cache.clear()
+		sb = StyleBoxFlat.new()
+		sb.bg_color = color
+		sb.corner_radius_top_left = ri
+		sb.corner_radius_top_right = ri
+		sb.corner_radius_bottom_left = ri
+		sb.corner_radius_bottom_right = ri
+		_sb_cache[key] = sb
 	draw_style_box(sb, r)
 
 
-## 绘制圆角矩形（描边）
+## 绘制圆角矩形（描边，复用 StyleBoxFlat 缓存）
 func rrect_border(r: Rect2, color: Color, width: int, radius: float = 7.0) -> void:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0, 0, 0, 0)
-	sb.border_color = color
-	sb.set_border_width_all(width)
-	sb.corner_radius_top_left = int(radius)
-	sb.corner_radius_top_right = int(radius)
-	sb.corner_radius_bottom_left = int(radius)
-	sb.corner_radius_bottom_right = int(radius)
+	var ri := int(radius)
+	var key := "b:%d:%d:%d" % [color.to_rgba32(), width, ri]
+	var sb: StyleBoxFlat = _sb_cache.get(key, null)
+	if sb == null:
+		if _sb_cache.size() > 512:
+			_sb_cache.clear()
+		sb = StyleBoxFlat.new()
+		sb.bg_color = Color(0, 0, 0, 0)
+		sb.border_color = color
+		sb.set_border_width_all(width)
+		sb.corner_radius_top_left = ri
+		sb.corner_radius_top_right = ri
+		sb.corner_radius_bottom_left = ri
+		sb.corner_radius_bottom_right = ri
+		_sb_cache[key] = sb
 	draw_style_box(sb, r)
 
 
@@ -9853,9 +10199,19 @@ func _draw() -> void:
 	# 塔防只在「对局/结算」时接管画面；菜单里必须继续画菜单，
 	# 否则选中第六关时会整屏只剩清屏色（手机上的“灰屏”）
 	if is_td() and td != null and mode != "menu":
+		var td_shaking := mode == "play" and screen_shake > 0.005
+		if td_shaking:
+			var tso := Vector2(sin(menu_ambient_t * 58.0), cos(menu_ambient_t * 47.0)) * (screen_shake * 6.0)
+			draw_set_transform(tso, 0.0, Vector2.ONE)
 		draw_td()
+		if td_shaking:
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		draw_level_flash()
 		return
+	var shaking := mode == "play" and screen_shake > 0.005
+	if shaking:
+		var so := Vector2(sin(menu_ambient_t * 62.0), cos(menu_ambient_t * 51.0)) * (screen_shake * 7.0)
+		draw_set_transform(so, 0.0, Vector2.ONE)
 	draw_background()
 	draw_lawn()
 	draw_selection_hint()
@@ -9871,6 +10227,8 @@ func _draw() -> void:
 	draw_particles()
 	draw_vfx()
 	draw_damage_texts()
+	if shaking:
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 	if is_night():
 		draw_night_tint()
 	draw_boss_bar()
@@ -9880,33 +10238,49 @@ func _draw() -> void:
 	if is_endless():
 		draw_endless_hud()
 	draw_seedbar()
+	draw_sun_fly_fx()
 	draw_affection_bar()
 	draw_banner()
 	draw_aff_update()
 	draw_aff_bubble()
+	draw_pause_overlay()
 	draw_overlays()
 	draw_level_flash()
 	draw_boost_dialog()
 	draw_aff_boost_prompt()
 
 
+func draw_sun_fly_fx() -> void:
+	if sun_fly_fx.is_empty():
+		return
+	var gt := _get_glow_tex()
+	for sf in sun_fly_fx:
+		var t := clampf(float(sf["t"]) / maxf(0.01, float(sf["dur"])), 0.0, 1.0)
+		var e := ease_out(t)
+		var p0 := Vector2(float(sf["sx"]), float(sf["sy"]))
+		var p1 := Vector2(float(sf["tx"]), float(sf["ty"]))
+		var pos := p0.lerp(p1, e) + Vector2(0.0, -sin(t * PI) * 48.0)
+		var sz := lerpf(38.0, 22.0, t)
+		draw_texture_rect(gt, Rect2(pos - Vector2(sz, sz) * 0.5, Vector2(sz, sz)), false, Color(1.0, 0.85, 0.25, 0.92))
+		draw_circle(pos, lerpf(8.0, 4.5, t), Color("fff8c9"))
+
+
 func draw_background() -> void:
-	# 天空渐变（用多条色带模拟）
-	var steps := 24
-	for i in steps:
-		var t := float(i) / float(steps - 1)
-		var c := Color("2c3f5c").lerp(Color("20303f"), t)
-		draw_rect(Rect2(0, H * t, W, H / float(steps) + 1.0), c)
-	# 房子
-	draw_rect(Rect2(0, LAWN_Y - 30.0, HOUSE_X + 30.0, H - LAWN_Y + 30.0), Color("3a4a5c"))
-	draw_rect(Rect2(6, LAWN_Y - 20.0, HOUSE_X + 8.0, 26.0), Color("46586c"))
-	# 右侧夜色（渐隐，避免压住最后一列草地）
-	var night_steps := 12
-	for i in night_steps:
-		var nt := float(i) / float(night_steps)
-		var x0 := LAWN_X + LAWN_W - 60.0 + nt * 60.0
-		draw_rect(Rect2(x0, LAWN_Y, 60.0 / float(night_steps) + 1.0, LAWN_H),
-				Color(0.04, 0.055, 0.086, nt * 0.35))
+	# 单次顶点色渐变天空（取代 24 条重复矩形）
+	var c_top := Color("1f2c46") if is_night() else Color("2a4262")
+	var c_bot := Color("172030") if is_night() else Color("1d3042")
+	_draw_vgrad_rect(Rect2(0, 0, W, H), c_top, c_bot)
+	# 左侧小屋檐口与木栅栏轮廓
+	_draw_hgrad_rect(Rect2(0, LAWN_Y - 34.0, HOUSE_X + 34.0, H - LAWN_Y + 34.0), Color("364659"), Color("283645"))
+	draw_rect(Rect2(4, LAWN_Y - 26.0, HOUSE_X + 12.0, 18.0), Color("51677e"))
+	draw_rect(Rect2(4, LAWN_Y - 8.0, HOUSE_X + 12.0, 3.0), Color(0, 0, 0, 0.28))
+	for pi in 5:
+		var wy := LAWN_Y + float(pi) * CELL_H + 18.0
+		rrect(Rect2(12.0, wy, 36.0, 26.0), Color(0.95, 0.82, 0.48, 0.22 if is_night() else 0.10), 4)
+		rrect_border(Rect2(12.0, wy, 36.0, 26.0), Color(0.65, 0.76, 0.86, 0.22), 1, 4)
+	# 右侧柔和夜色渐隐
+	_draw_hgrad_rect(Rect2(LAWN_X + LAWN_W - 60.0, LAWN_Y, 64.0, LAWN_H),
+			Color(0.04, 0.055, 0.086, 0.0), Color(0.04, 0.055, 0.086, 0.38))
 
 
 func draw_lawn() -> void:
@@ -9937,13 +10311,41 @@ func draw_lawn() -> void:
 
 
 func draw_selection_hint() -> void:
-	if selected_card == "" or mode != "play":
+	if mode != "play" or paused:
 		return
+	if selected_card == "" and not shovel:
+		return
+	var hcol := -1
+	var hrow := -1
+	if hover_pos.x >= LAWN_X and hover_pos.x < LAWN_X + LAWN_W and hover_pos.y >= LAWN_Y and hover_pos.y < LAWN_Y + LAWN_H:
+		hcol = int((hover_pos.x - LAWN_X) / CELL_W)
+		hrow = int((hover_pos.y - LAWN_Y) / CELL_H)
 	for r in ROWS:
 		for c in COLS:
-			if grid[r][c] == null:
-				draw_rect(Rect2(LAWN_X + c * CELL_W + 3.0, LAWN_Y + r * CELL_H + 3.0,
-						CELL_W - 6.0, CELL_H - 6.0), Color(1, 1, 1, 0.06))
+			var cr := Rect2(LAWN_X + c * CELL_W + 3.0, LAWN_Y + r * CELL_H + 3.0, CELL_W - 6.0, CELL_H - 6.0)
+			if shovel:
+				if r == hrow and c == hcol and grid[r][c] != null:
+					rrect(cr, Color(1.0, 0.35, 0.35, 0.28), 6)
+					rrect_border(cr, Color(1.0, 0.45, 0.45, 0.78), 2, 6)
+			elif grid[r][c] == null:
+				draw_rect(cr, Color(1, 1, 1, 0.055 if (r != hrow or c != hcol) else 0.16))
+				if r == hrow and c == hcol:
+					rrect_border(cr, Color(1.0, 0.90, 0.48, 0.75), 2, 6)
+	# 选中卡牌在空格悬停时绘制半透明幽灵预览
+	if selected_card != "" and hrow >= 0 and hcol >= 0 and grid[hrow][hcol] == null and PLANTS.has(selected_card):
+		var gdef: Dictionary = PLANTS[selected_card]
+		var gh := float(gdef["h"])
+		var gtex: Texture2D = fine_tex.get(selected_card, null) if art_style == "fine" else (
+				poster_tall.get(selected_card, null) if art_style == "poster" else tex.get(selected_card, null))
+		if gtex == null:
+			gtex = tex.get(selected_card, null)
+		if gtex != null:
+			if art_style == "fine":
+				gh *= 1.06
+			var gw := gh * (float(gtex.get_width()) / float(gtex.get_height()))
+			var gpx := cell_cx(hcol)
+			var gpy := cell_cy(hrow) + CELL_H * (0.42 if art_style == "fine" else 0.32)
+			draw_texture_rect(gtex, Rect2(gpx - gw * 0.5, gpy - gh, gw, gh), false, Color(1.0, 1.0, 0.92, 0.48))
 
 
 func draw_mowers() -> void:
@@ -9986,8 +10388,7 @@ func draw_mowers() -> void:
 
 
 func draw_plants() -> void:
-	var sorted := plants.duplicate()
-	sorted.sort_custom(func(a, b): return int(a["row"]) < int(b["row"]))
+	var sorted := _row_sorted_copy(plants)
 	for p in sorted:
 		var def: Dictionary = p["def"]
 		var key: String = p["key"]
@@ -10063,8 +10464,7 @@ func draw_plants() -> void:
 
 
 func draw_zombies() -> void:
-	var sorted := zombies.duplicate()
-	sorted.sort_custom(func(a, b): return int(a["row"]) < int(b["row"]))
+	var sorted := _row_sorted_copy(zombies)
 	for z in sorted:
 		var zx := float(z["x"])
 		var base_y := cell_cy(int(z["row"])) + CELL_H * 0.42
@@ -10297,40 +10697,42 @@ func draw_zombies() -> void:
 
 func draw_projectiles() -> void:
 	for p in projectiles:
-		var c := Color("8fd8ff") if bool(p["freeze"]) else Color("a8e063")
-		draw_circle(Vector2(float(p["x"]), float(p["y"])), 7.0, c)
-		draw_circle(Vector2(float(p["x"]) - 2.0, float(p["y"]) - 2.5), 2.4, Color(1, 1, 1, 0.7))
+		var is_fire := bool(p.get("fire", false))
+		var is_frz := bool(p["freeze"])
+		var pos := Vector2(float(p["x"]), float(p["y"]))
+		var dir_x := -1.0 if float(p.get("speed", 430.0)) < 0.0 else 1.0
+		var c := Color("ff7a2d") if is_fire else (Color("8fd8ff") if is_frz else Color("a8e063"))
+		# 轻量动态拖尾
+		draw_line(pos - Vector2(dir_x * 16.0, 0.0), pos, Color(c.r, c.g, c.b, 0.34), 8.0 if is_fire else 6.0)
+		draw_circle(pos, 9.0 if is_fire else 7.0, c)
+		draw_circle(pos + Vector2(-2.0, -2.2), 3.0 if is_fire else 2.4, Color(1, 1, 1, 0.78))
 
 
 func draw_suns() -> void:
+	if suns.is_empty():
+		return
+	var gt := _get_glow_tex()
+	var rot := game_time * 1.2
 	for s in suns:
 		var pos := Vector2(float(s["x"]), float(s["y"]))
-		# 由外到内叠加，模拟径向渐变
-		for i in 5:
-			var rr := 24.0 - i * 4.0
-			var c := Color("ffbe28")
-			c.a = 0.14 + i * 0.17
-			draw_circle(pos, rr, c)
-		draw_circle(pos, 9.0, Color("fff8c9"))
-		# 光晕
-		var rot := game_time * 1.2
+		var pulse := 1.0 + 0.08 * sin(game_time * 4.0 + pos.x * 0.05)
+		var gsz := 52.0 * pulse
+		draw_texture_rect(gt, Rect2(pos - Vector2(gsz, gsz) * 0.5, Vector2(gsz, gsz)), false, Color(1.0, 0.78, 0.18, 0.85))
+		draw_circle(pos, 9.0 * pulse, Color("fff8c9"))
 		for i in 8:
-			var a := rot + i / 8.0 * TAU
-			draw_line(pos + Vector2(cos(a), sin(a)) * 15.0,
-					pos + Vector2(cos(a), sin(a)) * 21.0, Color(1, 0.9, 0.47, 0.55), 2.0)
+			var a := rot + float(i) / 8.0 * TAU
+			var dir := Vector2(cos(a), sin(a))
+			draw_line(pos + dir * 15.0, pos + dir * (20.0 * pulse), Color(1, 0.9, 0.47, 0.55), 2.0)
 
 
-## 绘制伤害飘字
-## 夜晚氛围：整体压暗 + 右上角月光
+## 夜晚氛围：整体压暗 + 右上角单贴图柔光月晕（取代 12 层巨圆过度绘制）
 func draw_night_tint() -> void:
 	draw_rect(Rect2(0, 0, W, H), NIGHT_CFG["tint"])
-	# 月光（用半透明圆模拟径向渐变）
+	var gt := _get_glow_tex()
 	var cx := W * 0.84
 	var cy := 40.0
-	for i in range(12, 0, -1):
-		var r := 340.0 * float(i) / 12.0
-		var a := 0.028
-		draw_circle(Vector2(cx, cy), r, Color(0.67, 0.80, 1.0, a))
+	var msz := 640.0
+	draw_texture_rect(gt, Rect2(cx - msz * 0.5, cy - msz * 0.5, msz, msz), false, Color(0.67, 0.80, 1.0, 0.24))
 
 
 func draw_damage_texts() -> void:
@@ -10363,21 +10765,13 @@ func draw_particles() -> void:
 
 
 func draw_seedbar() -> void:
-	# 顶栏底
-	var steps := 10
-	for i in steps:
-		var t := float(i) / float(steps)
-		var c := Color("3b2b1a").lerp(Color("5a4228"), t)
-		draw_rect(Rect2(0, SEEDBAR_H * t, W, SEEDBAR_H / float(steps) + 1.0), c)
-	draw_line(Vector2(0, SEEDBAR_H), Vector2(W, SEEDBAR_H), Color(1, 0.86, 0.59, 0.25), 2.0)
+	# 顶栏底（单次顶点色渐变）
+	_draw_vgrad_rect(Rect2(0, 0, W, SEEDBAR_H), Color("362717"), Color("5a4126"))
+	draw_line(Vector2(0, SEEDBAR_H), Vector2(W, SEEDBAR_H), Color(1, 0.86, 0.59, 0.28), 2.0)
 
-	# 阳光计数
+	# 阳光计数（缓存光晕贴图）
 	var sun_pos := Vector2(22, SEEDBAR_H * 0.5)
-	for i in 5:
-		var rr := 20.0 - i * 3.5
-		var c := Color("ffbe28")
-		c.a = 0.15 + i * 0.17
-		draw_circle(sun_pos, rr, c)
+	draw_texture_rect(_get_glow_tex(), Rect2(sun_pos - Vector2(22, 22), Vector2(44, 44)), false, Color(1.0, 0.78, 0.18, 0.88))
 	draw_circle(sun_pos, 7.0, Color("fff8e0"))
 	text("∞" if gm_mode else str(sun), Vector2(46, SEEDBAR_H * 0.5 + 7.0), 20, Color("fffbe6"))
 
@@ -10461,14 +10855,18 @@ func draw_seedbar() -> void:
 	# 进度条
 	var bar_x := SHOVEL_X + 66.0
 	var bar_w := W - bar_x - 96.0
-	var is_boss_level := level == 2 and boss != null
-	var prog := clampf(float(boss["hp"]) / float(boss["max_hp"]), 0.0, 1.0) if is_boss_level else clampf(float(spawned_total) / float(max(total_zombies, 1)), 0.0, 1.0)
-	rrect(Rect2(bar_x, SEEDBAR_H * 0.5 + 6.0, bar_w, 12.0), Color(0, 0, 0, 0.4), 6)
+	var is_boss_level := (level == 2 or is_duel()) and boss != null
+	var prog := clampf(float(boss["hp"]) / float(boss["max_hp"]), 0.0, 1.0) if is_boss_level else clampf(float(killed_total) / float(max(total_zombies, 1)), 0.0, 1.0)
+	var sp_prog := clampf(float(spawned_total) / float(max(total_zombies, 1)), 0.0, 1.0)
+	rrect(Rect2(bar_x, SEEDBAR_H * 0.5 + 6.0, bar_w, 12.0), Color(0, 0, 0, 0.45), 6)
+	if not is_boss_level and sp_prog > prog:
+		rrect(Rect2(bar_x + 1.0, SEEDBAR_H * 0.5 + 7.0, maxf(0.0, (bar_w - 2.0) * sp_prog), 10.0),
+				Color(0.50, 0.85, 0.34, 0.28), 5)
 	rrect(Rect2(bar_x + 1.0, SEEDBAR_H * 0.5 + 7.0, maxf(0.0, (bar_w - 2.0) * prog), 10.0),
 			Color("f2622f") if is_boss_level else Color("7ed957"), 5)
 	var bar_label := "僵尸进度"
 	if is_boss_level:
-		bar_label = (enemy_boss_name() + " 血量") if is_duel() else "僵王博士血量"
+		bar_label = "Boss 血量"
 	text(bar_label, Vector2(bar_x, SEEDBAR_H * 0.5 - 4.0), 11,
 			Color("ffb37a") if is_boss_level else Color("d9c9a3"))
 	if is_boss_level:
@@ -10511,7 +10909,8 @@ func draw_aff_update() -> void:
 	var w := 384.0
 	var hgt := 104.0
 	var ux := (W - w) * 0.5
-	var uy := SEEDBAR_H + 8.0 - (1.0 - k) * 24.0
+	var boss_bar_on := boss != null and not bool(boss["dead"]) and mode == "play"
+	var uy := (H - hgt - 78.0 if boss_bar_on else SEEDBAR_H + 8.0) - (1.0 - k) * 24.0
 	rrect(Rect2(ux, uy, w, hgt), Color(0.071, 0.047, 0.102, 0.94 * a), 14)
 	rrect_border(Rect2(ux, uy, w, hgt), Color(1.0, 0.62, 0.77, 0.85 * a), 2, 14)
 	# 头像
@@ -10805,16 +11204,16 @@ func draw_profile_panel() -> void:
 	rrect(Rect2(px0, py0, pw, ph), Color("16222e"), 16)
 	rrect_border(Rect2(px0, py0, pw, ph), Color(0.47, 0.78, 1.0, 0.5), 2, 16)
 
-	text("角色设定", Vector2(px0 + 26.0, py0 + 30.0), 26, Color("8fd8ff"))
-	text("8 位 AI 拟人 · 点击左侧切换", Vector2(px0 + 158.0, py0 + 38.0), 13, Color(0.63, 0.71, 0.78))
-	# 页签：草坪 / 塔防
+	text("角色设定", Vector2(px0 + 26.0, py0 + 38.0), 26, Color("8fd8ff"))
+	text("8 位 AI 拟人 · 点击左侧切换", Vector2(px0 + 148.0, py0 + 36.0), 13, Color(0.63, 0.71, 0.78))
+	# 页签：草坪 / 塔防（保留既有测试热区坐标）
 	var tab_defs := [["pvp", "草坪模式"], ["td", "塔防模式"]]
 	for ti in tab_defs.size():
 		var t_on: bool = profile_tab == String(tab_defs[ti][0])
 		draw_button(Vector2(px0 + pw - 366.0 + 62.0 + float(ti) * 96.0, py0 + 32.0), 88.0, 30.0,
 				String(tab_defs[ti][1]), Color("4fb0ff") if t_on else Color("33404d"),
 				Color("08131f") if t_on else Color("c8d6e2"), 13)
-	draw_button(Vector2(px0 + pw - 38.0, py0 + 32.0), 44.0, 32.0, "关闭", Color("e05a5a"), Color.WHITE)
+	draw_button(Vector2(px0 + pw - 38.0, py0 + 32.0), 44.0, 30.0, "×", Color("d95858"), Color.WHITE, 20)
 
 	var cw := 150.0
 	var chh := 96.0
@@ -10833,26 +11232,28 @@ func draw_profile_panel() -> void:
 				Color("7ad0ff") if on else (Color(1.0, 0.82, 0.35, 0.95) if card_lv >= 9
 				else Color(1, 1, 1, 0.12)),
 				3 if on else (2 if card_lv >= 9 else 1), 10)
-		var face: Texture2D = poster_face.get(key, tex.get(key, null))
-		if face != null:
-			var box_w := 64.0
-			var box_h := chh - 16.0
-			var ratio := float(face.get_width()) / float(face.get_height())
-			var dw := box_w
-			var dh := box_w / ratio
-			if dh > box_h:
-				dh = box_h
-				dw = box_h * ratio
-			draw_texture_rect(face, Rect2(bx + 8.0 + (box_w - dw) * 0.5, by + 8.0 + (box_h - dh) * 0.5,
+		# 左侧卡片缩略图：优先用干净透明立绘（避免海报自带裁断文字水印）
+		var thumb_t: Texture2D = fine_tex.get(key, tex.get(key, null))
+		if thumb_t != null:
+			var box_w := 60.0
+			var box_h := chh - 14.0
+			rrect(Rect2(bx + 6.0, by + 7.0, box_w, box_h), Color(0.08, 0.12, 0.18, 0.65), 8)
+			var ratio := float(thumb_t.get_width()) / float(thumb_t.get_height())
+			var dw := box_w - 4.0
+			var dh := dw / ratio
+			if dh > box_h - 4.0:
+				dh = box_h - 4.0
+				dw = dh * ratio
+			draw_texture_rect(thumb_t, Rect2(bx + 6.0 + (box_w - dw) * 0.5, by + 7.0 + (box_h - dh) * 0.5,
 					dw, dh), false)
-		text(String(def["name"]), Vector2(bx + 80.0, by + 22.0), 14,
-				Color(0.92, 0.96, 1.0) if on else Color("c8d6e2"))
-		text(String(def["title"]), Vector2(bx + 80.0, by + 44.0), 12, Color(0.59, 0.67, 0.75))
+		text(String(def["name"]), Vector2(bx + 74.0, by + 28.0), 14,
+				Color(0.94, 0.97, 1.0) if on else Color("c8d6e2"))
+		text(String(def["title"]), Vector2(bx + 74.0, by + 49.0), 11, Color(0.62, 0.72, 0.82))
 		if profile_tab == "td" and TD_TOWERS.has(key):
-			text("%d 算力" % int(TD_TOWERS[key]["cost"]), Vector2(bx + 80.0, by + 64.0), 12,
+			text("%d 算力" % int(TD_TOWERS[key]["cost"]), Vector2(bx + 74.0, by + 70.0), 12,
 					Color("ffd678"))
 		else:
-			text("%d ☀" % int(def["cost"]), Vector2(bx + 80.0, by + 64.0), 12, Color("ffd678"))
+			text("%d ☀" % int(def["cost"]), Vector2(bx + 74.0, by + 70.0), 12, Color("ffd678"))
 		if card_lv >= 5:
 			var heart_col := Color(1.0, 0.82, 0.35) if card_lv >= 9 else Color("ff6b8a")
 			draw_circle(Vector2(bx + cw - 14.0, by + 13.0), 9.0, Color(0.10, 0.06, 0.10, 0.78))
@@ -10867,31 +11268,33 @@ func draw_profile_panel() -> void:
 	if portrait != null:
 		var ih := 150.0
 		var iw := ih * (float(portrait.get_width()) / float(portrait.get_height()))
+		rrect(Rect2(rx, py0 + 66.0, 96.0, ih), Color(0.08, 0.12, 0.18, 0.75), 10)
 		draw_texture_rect(portrait, Rect2(rx + (96.0 - iw) * 0.5, py0 + 66.0, iw, ih), false)
 		var p_aff_lv := affection_lv(profile_sel)
 		rrect_border(Rect2(rx, py0 + 66.0, 96.0, ih),
 				Color(1.0, 0.82, 0.35, 0.95) if p_aff_lv >= 9 else Color(1.0, 0.84, 0.47, 0.6),
 				3 if p_aff_lv >= 9 else 2, 10)
 	var tx := rx + 108.0
-	text(String(def2["name"]), Vector2(tx, py0 + 68.0), 24, Color.WHITE)
-	text(String(def2["title"]), Vector2(tx + 110.0, py0 + 76.0), 14, Color(0.63, 0.71, 0.78))
+	text(String(def2["name"]), Vector2(tx, py0 + 88.0), 24, Color.WHITE)
+	var name_w := font.get_string_size(String(def2["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
+	text(String(def2["title"]), Vector2(tx + name_w + 14.0, py0 + 87.0), 14, Color(0.66, 0.75, 0.84))
 	if def2.has("persona"):
 		var persona := String(def2["persona"])
-		var tw := font.get_string_size(persona, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 18.0
-		rrect(Rect2(tx, py0 + 102.0, tw, 22.0), Color(0.48, 0.82, 1.0, 0.18), 11)
-		rrect_border(Rect2(tx, py0 + 102.0, tw, 22.0), Color(0.48, 0.82, 1.0, 0.6), 1, 11)
-		text(persona, Vector2(tx, py0 + 107.0), 12, Color("9fdcff"))
+		var tw := font.get_string_size(persona, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 20.0
+		rrect(Rect2(tx, py0 + 100.0, tw, 24.0), Color(0.48, 0.82, 1.0, 0.18), 12)
+		rrect_border(Rect2(tx, py0 + 100.0, tw, 24.0), Color(0.48, 0.82, 1.0, 0.6), 1, 12)
+		dtext(persona, Vector2(tx, py0 + 104.0), 12, Color("9fdcff"), HORIZONTAL_ALIGNMENT_CENTER, tw)
 
-	# 好感度爱心 + 进度
+	# 好感度爱心 + 进度（修正基线对齐）
 	var aff_lv := affection_lv(profile_sel)
 	var aff_pts := affection_pts(profile_sel)
 	var aff_next := affection_next(profile_sel)
-	var heart_y := py0 + 140.0
+	var heart_y := py0 + 142.0
 	for i in AFFECTION_MAX_LV:
 		var filled: bool = i < aff_lv
 		draw_circle(Vector2(tx + 7.0 + i * 20.0, heart_y), 6.5,
 				Color("ff6b8a") if filled else Color(1, 1, 1, 0.16))
-	text("好感度 Lv.%d" % aff_lv, Vector2(tx + AFFECTION_MAX_LV * 20.0 + 8.0, heart_y - 7.0),
+	dtext("好感度 Lv.%d" % aff_lv, Vector2(tx + AFFECTION_MAX_LV * 20.0 + 8.0, heart_y - 8.0),
 			12, Color("ffb3c4"))
 	var pb_x := tx
 	var pb_y := heart_y + 14.0
@@ -10902,29 +11305,29 @@ func draw_profile_panel() -> void:
 		var cur_pts: int = int(AFFECTION_STEPS[aff_lv - 1])
 		pct = clampf(float(aff_pts - cur_pts) / float(maxi(1, aff_next - cur_pts)), 0.0, 1.0)
 	rrect(Rect2(pb_x, pb_y, maxf(0.0, pb_w * pct), 7.0), Color("ff6b8a"), 4)
-	text("%d / %d" % [aff_pts, aff_next] if aff_next >= 0 else "%d（满级 · 溢出 %d）" % [aff_pts, maxi(0, aff_pts - int(AFFECTION_STEPS[AFFECTION_MAX_LV - 1]))],
+	dtext("%d / %d" % [aff_pts, aff_next] if aff_next >= 0 else "%d（满级 · 溢出 %d）" % [aff_pts, maxi(0, aff_pts - int(AFFECTION_STEPS[AFFECTION_MAX_LV - 1]))],
 			Vector2(pb_x + pb_w + 8.0, pb_y - 4.0), 11, Color(0.75, 0.83, 0.90))
 	var bonus_pct := int(round((affection_stat_mul(profile_sel) - 1.0) * 100.0))
 	var cd_pct := int(round((1.0 - affection_cd_mul(profile_sel)) * 100.0))
-	text("加成：血量 / 伤害 / 产阳光 +%d%% · 冷却 -%d%%" % [bonus_pct, cd_pct] if bonus_pct > 0
+	dtext("加成：血量 / 伤害 / 产阳光 +%d%% · 冷却 -%d%%" % [bonus_pct, cd_pct] if bonus_pct > 0
 			else "加成：暂无（多使用她来提升）",
-			Vector2(tx, pb_y + 16.0), 11, Color(0.70, 0.78, 0.86))
+			Vector2(tx, pb_y + 13.0), 11, Color(0.70, 0.78, 0.86))
 	var p_over := affection_overflow(profile_sel)
 	if p_over > 0:
 		var p_badge_n := affection_badges(profile_sel)
 		var p_stars := String(AFF_BADGE_STARS[maxi(0, p_badge_n - 1)])
 		var p_title := String(AFF_BADGE_NAMES[maxi(0, p_badge_n - 1)])
-		text("徽章 %s %s · 溢出 %d" % [p_stars, p_title, p_over],
-				Vector2(tx, pb_y + 50.0), 12, Color("ffd166"))
+		dtext("徽章 %s %s · 溢出 %d" % [p_stars, p_title, p_over],
+				Vector2(tx, pb_y + 47.0), 12, Color("ffd166"))
 		var p_nb := affection_next_badge(profile_sel)
 		if not p_nb.is_empty():
-			text("距「%s」还差 %d" % [String(p_nb["name"]), int(p_nb["need"])],
-					Vector2(tx + 206.0, pb_y + 50.0), 11, Color(0.78, 0.84, 0.89))
+			dtext("距「%s」还差 %d" % [String(p_nb["name"]), int(p_nb["need"])],
+					Vector2(tx + 206.0, pb_y + 47.0), 11, Color(0.78, 0.84, 0.89))
 	var nxt_unlock := affection_next_unlock(profile_sel)
 	if not nxt_unlock.is_empty():
-		text("下一解锁：Lv.%d %s（%s）" % [int(nxt_unlock["level"]),
+		dtext("下一解锁：Lv.%d %s（%s）" % [int(nxt_unlock["level"]),
 				String(nxt_unlock["name"]), String(nxt_unlock["desc"])],
-				Vector2(tx, pb_y + 32.0), 11, Color(1.0, 0.82, 0.4))
+				Vector2(tx, pb_y + 30.0), 11, Color(1.0, 0.82, 0.4))
 
 	var sy := py0 + 232.0
 	var stats_rows := profile_td_stats(def2) if profile_tab == "td" else _profile_stats(def2)
@@ -10936,7 +11339,7 @@ func draw_profile_panel() -> void:
 		sy += 24.0
 
 	# 底部按钮：送心意 / 导出存档 / 导入存档
-	var btn_y := py0 + ph - 24.0
+	var btn_y := py0 + ph - 28.0
 	var tok_n := int(affection["tokens"])
 	draw_button(Vector2(px0 + 84.0, btn_y), 120.0, 26.0, "送心意 (%d)" % tok_n,
 			Color("ff7ea8") if tok_n > 0 else Color("33404d"),
@@ -10967,16 +11370,17 @@ func draw_profile_panel() -> void:
 			Color(0.91, 0.94, 0.97))
 	sy += 22.0
 
-	sy += 8.0
-	text("塔防心得" if profile_tab == "td" else "角色设定", Vector2(rx, sy), 14, Color("8fd8ff"))
-	sy += 22.0
-	for line in _wrap_lines(String(def2.get("lore", "")), rw, 13):
-		text(line, Vector2(rx, sy), 13, Color(0.86, 0.91, 0.95))
-		sy += 21.0
+	# 简介排版 + 底部金句（与底部按钮保持舒适留白）
+	sy += 6.0
+	text("塔防心得" if profile_tab == "td" else "角色设定", Vector2(rx, sy), 13, Color("8fd8ff"))
+	sy += 19.0
+	for line in _wrap_lines(String(def2.get("lore", "")), rw, 12):
+		text(line, Vector2(rx, sy), 12, Color(0.86, 0.91, 0.95))
+		sy += 18.0
 
-	var quote_y := py0 + ph - 74.0
-	text("“%s”" % String(def2.get("quote", "")), Vector2(rx, quote_y), 15, Color("ffd678"))
-	text("— %s" % String(def2["name"]), Vector2(rx, quote_y + 26.0), 12, Color(0.55, 0.63, 0.71))
+	var quote_y := py0 + ph - 78.0
+	text("“%s”" % String(def2.get("quote", "")), Vector2(rx, quote_y), 14, Color("ffd678"))
+	text("— %s" % String(def2["name"]), Vector2(rx, quote_y + 20.0), 12, Color(0.55, 0.63, 0.71))
 
 	draw_story_card()
 
@@ -10997,34 +11401,59 @@ func draw_overlays() -> void:
 	draw_rect(Rect2(0, 0, W, H), Color(0.03, 0.047, 0.07, 0.82))
 
 	if mode == "menu":
-		text("大肥鱼大战僵尸", Vector2(0, H * 0.30), 52, Color("ffd93d"),
-				HORIZONTAL_ALIGNMENT_CENTER, W)
-		text("DeepSeek 鲸鱼娘 与 8 位 AI 拟人，守卫你家草坪", Vector2(0, H * 0.30 + 48.0), 16,
-				Color("9fb3c8"), HORIZONTAL_ALIGNMENT_CENTER, W)
+		# 精美主视觉底图（8 位角色全家福柔光暗化 + 轻盈光粒漂浮）
+		if intro_tex != null:
+			draw_intro_cover(intro_tex, 1.0)
+			_draw_vgrad_rect(Rect2(0, 0, W, H), Color(0.03, 0.045, 0.09, 0.56), Color(0.025, 0.035, 0.075, 0.88))
+		else:
+			draw_rect(Rect2(0, 0, W, H), Color(0.03, 0.047, 0.07, 0.82))
+		var gt_m := _get_glow_tex()
+		for mi_p in 10:
+			var fx_m := fmod(float(mi_p) * 113.0 + menu_ambient_t * (8.0 + float(mi_p % 3) * 4.0), W + 80.0) - 40.0
+			var fy_m := fmod(680.0 - float(mi_p) * 67.0 - menu_ambient_t * (12.0 + float(mi_p % 4) * 3.0) + 1280.0, H)
+			var m_sz := 16.0 + float(mi_p % 3) * 10.0
+			var m_col := Color(0.66, 0.84, 1.0, 0.16) if mi_p % 2 == 0 else Color(1.0, 0.78, 0.88, 0.14)
+			draw_texture_rect(gt_m, Rect2(fx_m, fy_m, m_sz, m_sz), false, m_col)
 
-		var keys := ["deepseek", "claude", "chatgpt", "gemini", "grok", "kimi"]
-		var ih := 124.0
-		var gap := 22.0
+		# 标题投影 + 渐变感金色标题
+		text("大肥鱼大战僵尸", Vector2(2, H * 0.23 + 3.0), 54, Color(0, 0, 0, 0.55),
+				HORIZONTAL_ALIGNMENT_CENTER, W)
+		text("大肥鱼大战僵尸", Vector2(0, H * 0.23), 54, Color("ffe05d"),
+				HORIZONTAL_ALIGNMENT_CENTER, W)
+		text("DeepSeek 鲸鱼娘 与 8 位 AI 拟人，守卫你家草坪", Vector2(0, H * 0.23 + 42.0), 15,
+				Color("d4e2f2"), HORIZONTAL_ALIGNMENT_CENTER, W)
+
+		# 展示全部 8 位角色（修复此前只显示 6 位遗漏 glm 与 qwen 的问题）
+		var ih := 108.0
+		var gap := 10.0
 		var total_w := 0.0
-		for k in keys:
+		for k in PLANT_ORDER:
 			var tk: Texture2D = _menu_tex(k)
 			if tk != null:
-				total_w += ih * (float(tk.get_width()) / float(tk.get_height())) + gap
+				total_w += minf(104.0, ih * (float(tk.get_width()) / float(tk.get_height()))) + gap
 		var x := W * 0.5 - total_w * 0.5 + gap * 0.5
-		var base_y := H * 0.585
-		for k in keys:
+		var base_y := H * 0.562
+		for ki in PLANT_ORDER.size():
+			var k: String = PLANT_ORDER[ki]
 			var tk2: Texture2D = _menu_tex(k)
 			if tk2 == null:
 				continue
-			var iw := ih * (float(tk2.get_width()) / float(tk2.get_height()))
-			draw_texture_rect(tk2, Rect2(x, base_y - ih, iw, ih), false)
-			draw_rect(Rect2(x, base_y - ih, iw, ih), Color(1.0, 0.84, 0.47, 0.85), false, 2.0)
+			var iw := minf(104.0, ih * (float(tk2.get_width()) / float(tk2.get_height())))
+			var bob_m := sin(menu_ambient_t * 2.0 + float(ki) * 0.7) * 2.5
+			rrect(Rect2(x - 2.0, base_y - ih + bob_m - 2.0, iw + 4.0, ih + 4.0), Color(0.05, 0.08, 0.14, 0.55), 8)
+			draw_texture_rect(tk2, Rect2(x, base_y - ih + bob_m, iw, ih), false)
+			rrect_border(Rect2(x - 2.0, base_y - ih + bob_m - 2.0, iw + 4.0, ih + 4.0), Color(1.0, 0.84, 0.47, 0.72), 1, 8)
 			x += iw + gap
 
-		# 角色设定入口
+		# 右上快捷按钮（全局静音 + 角色设定 + 重看开场）
+		rrect(menu_mute_btn, Color(0.14, 0.20, 0.29, 0.88), 10)
+		rrect_border(menu_mute_btn, Color(0.65, 0.80, 1.0, 0.35), 1, 10)
+		text("声音：%s" % ("静音" if is_global_muted() else "开启"),
+				Vector2(menu_mute_btn.position.x, menu_mute_btn.position.y + 22.0), 13,
+				Color("ffe2e2") if is_global_muted() else Color("d8ecff"),
+				HORIZONTAL_ALIGNMENT_CENTER, menu_mute_btn.size.x)
 		draw_button(Vector2(W - 92.0, H * 0.30), 132.0, 40.0, "角色设定",
 				Color("4aa3df"), Color("06202e"))
-		# 重看开场
 		draw_button(Vector2(W - 92.0, H * 0.30 + 64.0), 132.0, 26.0, "重看开场",
 				Color("33404d"), Color("c8d6e2"), 13)
 		# 一键好感满级（密码彩蛋）
@@ -11037,6 +11466,10 @@ func draw_overlays() -> void:
 				Vector2(W - 210.0, H * 0.30 + 28.0), 12, Color(1.0, 0.59, 0.68),
 				HORIZONTAL_ALIGNMENT_RIGHT, 150.0)
 
+		# 底部控制区毛玻璃托盘（层次更分明，完整包裹僵尸立绘行）
+		rrect(Rect2(102.0, H * 0.585, W - 204.0, 238.0), Color(0.055, 0.082, 0.13, 0.66), 16)
+		rrect_border(Rect2(102.0, H * 0.585, W - 204.0, 238.0), Color(0.65, 0.80, 1.0, 0.22), 1, 16)
+
 		# 关卡选择
 		var lv_y := H * 0.628
 		var lv_w := 126.0
@@ -11045,8 +11478,8 @@ func draw_overlays() -> void:
 		for li in LEVELS.size():
 			var lv: Dictionary = LEVELS[li]
 			var lv_on: bool = level == li + 1
-			var lv_bg := Color("33404d")
-			var lv_fg := Color("c8d6e2")
+			var lv_bg := Color("2b394a")
+			var lv_fg := Color("d0deec")
 			if lv_on:
 				if bool(lv.get("duel", false)):
 					lv_bg = Color("ff9ecb")
@@ -11060,51 +11493,51 @@ func draw_overlays() -> void:
 			draw_button(Vector2(lv_start + li * (lv_w + lv_gap), lv_y), lv_w, 36.0,
 					"%d·%s" % [li + 1, String(lv["sub"])], lv_bg, lv_fg, 14)
 
-		# 美术风格切换
+		# 美术风格切换（修复标签与按钮重叠，同时保留既有热区）
 		var style_y := H * 0.695
-		text("美术风格", Vector2(0, style_y + 6.0), 15, Color(0.78, 0.84, 0.90),
-				HORIZONTAL_ALIGNMENT_RIGHT, W * 0.5 - 152.0)
-		# 三个风格按钮排成一行
-		var style_opts := [["cut", "原版立绘", Color("7ad0ff"), Color("08222e")],
-				["poster", "海报风", Color("ffb14d"), Color("2a1403")],
-				["fine", "精美立绘", Color("e3a6ff"), Color("22092e")]]
 		var sbw := 112.0
 		var sgap := 8.0
 		var style_start := W * 0.5 - (sbw * 3.0 + sgap * 2.0) * 0.5 + sbw * 0.5 + 24.0
+		var style_left := style_start - sbw * 0.5
+		text("画风", Vector2(0, style_y + 5.0), 13, Color("cfe0f0"),
+				HORIZONTAL_ALIGNMENT_RIGHT, style_left - 12.0)
+		var style_opts := [["cut", "原版立绘", Color("7ad0ff"), Color("08222e")],
+				["poster", "海报风", Color("ffb14d"), Color("2a1403")],
+				["fine", "精美立绘", Color("e3a6ff"), Color("22092e")]]
 		for si in style_opts.size():
 			var opt: Array = style_opts[si]
 			var on: bool = art_style == String(opt[0])
-			draw_button(Vector2(style_start + si * (sbw + sgap), style_y), sbw, 36.0, String(opt[1]),
-					opt[2] if on else Color("33404d"),
-					opt[3] if on else Color("c8d6e2"))
+			draw_button(Vector2(style_start + si * (sbw + sgap), style_y), sbw, 34.0, String(opt[1]),
+					opt[2] if on else Color("2b394a"),
+					opt[3] if on else Color("d0deec"), 16)
 
-		# 地图选择（美术风格右侧）
+		# 地图选择（美术风格右侧，增加呼吸间距）
 		var map_x := style_start + 2.0 * (sbw + sgap) + sbw * 0.5 + 46.0
-		text("地图", Vector2(0, style_y + 5.0), 13, Color("cfe0f0"),
-				HORIZONTAL_ALIGNMENT_RIGHT, map_x - 10.0)
+		text("地图", Vector2(map_x - 36.0, style_y + 5.0), 13, Color("cfe0f0"),
+				HORIZONTAL_ALIGNMENT_RIGHT, 30.0)
 		for mi in MAP_OPTIONS.size():
 			var opt2: Dictionary = MAP_OPTIONS[mi]
 			var m_on: bool = map_type == String(opt2["id"])
-			draw_button(Vector2(map_x + 42.0 + mi * 96.0, style_y), 88.0, 36.0,
-					String(opt2["label"]), Color("4fb0ff") if m_on else Color("33404d"),
-					Color("08131f") if m_on else Color("c8d6e2"))
+			draw_button(Vector2(map_x + 42.0 + mi * 96.0, style_y), 88.0, 34.0,
+					String(opt2["label"]), Color("4fb0ff") if m_on else Color("2b394a"),
+					Color("08131f") if m_on else Color("d0deec"), 16)
 
 		# 开局阳光选择
 		var sun_y := H * 0.775
-		text("开局阳光", Vector2(0, sun_y + 5.0), 15, Color(0.78, 0.84, 0.90), HORIZONTAL_ALIGNMENT_RIGHT, W * 0.5 - 152.0)
+		text("开局阳光", Vector2(0, sun_y + 5.0), 13, Color("cfe0f0"), HORIZONTAL_ALIGNMENT_RIGHT, W * 0.5 - 102.0)
 		for i in SUN_OPTIONS.size():
 			var v: int = SUN_OPTIONS[i]
 			var on := start_sun == v
-			draw_button(Vector2(W * 0.5 - 40.0 + i * 108.0, sun_y), 96.0, 36.0, str(v),
-					Color("9be07a") if on else Color("33404d"),
-					Color("0d2a06") if on else Color("c8d6e2"))
-		draw_button(Vector2(W * 0.5 + 300.0, sun_y), 152.0, 36.0,
+			draw_button(Vector2(W * 0.5 - 40.0 + i * 108.0, sun_y), 96.0, 34.0, str(v),
+					Color("9be07a") if on else Color("2b394a"),
+					Color("0d2a06") if on else Color("d0deec"), 16)
+		draw_button(Vector2(W * 0.5 + 300.0, sun_y), 146.0, 34.0,
 				"好感加成 开" if aff_bonus else "好感加成 关",
-				Color("7ed957") if aff_bonus else Color("55606c"),
+				Color("7ed957") if aff_bonus else Color("4a5664"),
 				Color("12220a") if aff_bonus else Color("dfe9f3"), 14)
 
-		draw_button(Vector2(W * 0.5 - 115.0, H * 0.86), 200.0, 52.0, "普通模式")
-		draw_button(Vector2(W * 0.5 + 115.0, H * 0.86), 200.0, 52.0, "开挂模式",
+		draw_button(Vector2(W * 0.5 - 115.0, H * 0.86), 200.0, 48.0, "普通模式")
+		draw_button(Vector2(W * 0.5 + 115.0, H * 0.86), 200.0, 48.0, "开挂模式",
 				Color("ff6b6b"), Color("2a0d0d"))
 		# 僵尸立绘选择（原版 + 2 套模板，所有关卡）
 		var zbw := 96.0
@@ -11124,11 +11557,10 @@ func draw_overlays() -> void:
 			var zthumb := zombie_set_thumb(zset)
 			if zthumb != null:
 				draw_texture_rect(zthumb, Rect2(zbx + 4.0, zb_y + 3.0, 24.0, 24.0), false)
-			text(zombie_skin_name(zset), Vector2(zbx + 32.0, zb_y + 21.0), 12,
+			text(zombie_skin_name(zset), Vector2(zbx + 32.0, zb_y + 20.0), 12,
 					Color("2a0a16") if zb_on else Color("c8d6e2"))
 		if level == 4:
-			# 第四关：我方 / 敌方 Boss 形象选择		if level == 4:
-			# 第四关：我方 / 敌方 Boss 形象选择
+			# 第四关：我方 / 敌方 Boss 形象选择（保留既有测试热区坐标）
 			var sk_y := H * 0.86 + 58.0
 			var sk_size := 32.0
 			var sk_gap := 6.0
