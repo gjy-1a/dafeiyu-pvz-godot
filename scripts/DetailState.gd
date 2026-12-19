@@ -767,7 +767,19 @@ func reset_prefs_to_default() -> void:
 
 
 ## ---- ConfigFile 读写（并入 user://affection.cfg 独立分区，保证单次提交）----
+func valid_bay(data) -> bool:
+	if typeof(data)!=TYPE_DICTIONARY or data.size()>240: return false
+	for k in data:
+		if typeof(k)!=TYPE_STRING or k.length()>48: return false
+		var v=data[k]
+		if k in ["lead","login","day","won"] or k.begins_with("birthday_") or k.begins_with("date_") or k.begins_with("mail_") or k.begins_with("gift_") or k.begins_with("seen_"):
+			if typeof(v)!=TYPE_STRING or v.length()>90: return false
+			if k=="lead" and not host.PLANTS.has(v): return false
+		elif typeof(v) not in [TYPE_FLOAT,TYPE_INT] or not is_finite(float(v)) or v<0 or v>10000000000 or v!=floor(v): return false
+	return true
+
 func write_to_config(cfg: ConfigFile) -> void:
+	cfg.set_value("detail_meta","bay",JSON.stringify(meta.get("bay",{})))
 	cfg.set_value("detail_meta", "ver", int(meta.get("ver", DETAIL_DATA_VER)))
 	cfg.set_value("detail_meta", "last_settle_date", String(meta.get("last_settle_date", "")))
 	var valid_role_ids: Array = []
@@ -785,6 +797,8 @@ func write_to_config(cfg: ConfigFile) -> void:
 
 
 func verify_config_sections(cfg: ConfigFile) -> bool:
+	var raw_bay=cfg.get_value("detail_meta","bay","{}")
+	if typeof(raw_bay)!=TYPE_STRING or not valid_bay(JSON.parse_string(raw_bay)): return false
 	if not cfg.has_section("detail_meta") or not cfg.has_section("detail_prefs"):
 		return false
 	if not cfg.has_section_key("detail_meta", "ver") or not cfg.has_section_key("detail_meta", "last_settle_date"):
@@ -870,6 +884,7 @@ func validate_role_state_dict(_role_id: String, rs: Dictionary) -> String:
 
 
 func validate_v4_detail_dict(det: Dictionary) -> String:
+	if typeof(det.get("meta"))==TYPE_DICTIONARY and not valid_bay(det.meta.get("bay",{})): return "星湾数据异常"
 	if det.is_empty():
 		return "v4 存档详情分区为空"
 	if not det.has("ver"):
@@ -929,6 +944,7 @@ func validate_v4_detail_dict(det: Dictionary) -> String:
 
 func read_from_config(cfg: ConfigFile) -> void:
 	meta = {
+		"bay": JSON.parse_string(cfg.get_value("detail_meta","bay","{}")),
 		"ver": int(cfg.get_value("detail_meta", "ver", DETAIL_DATA_VER)),
 		"last_settle_date": String(cfg.get_value("detail_meta", "last_settle_date", "")),
 	}
@@ -1022,6 +1038,7 @@ func import_from_save_dict(d: Dictionary) -> void:
 		var det: Dictionary = d["detail"]
 		var m = det.get("meta", {})
 		meta = {
+			"bay": m.get("bay",{}).duplicate(true),
 			"ver": DETAIL_DATA_VER,
 			"last_settle_date": String(m.get("last_settle_date", "")) if typeof(m) == TYPE_DICTIONARY else "",
 		}

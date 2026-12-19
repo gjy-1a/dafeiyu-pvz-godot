@@ -1191,7 +1191,9 @@ func _validate_import_dict(d: Dictionary) -> String:
 func import_save(text: String) -> String:
 	if aff_boost_mode:
 		return "体验模式下禁止导入存档，请先关闭满级彩蛋"
-	var parsed = JSON.parse_string(text)
+	var parser := JSON.new()
+	if parser.parse(text) != OK: return "解析失败"
+	var parsed = parser.data
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return "解析失败"
 	var raw_d: Dictionary = parsed
@@ -1921,6 +1923,7 @@ const DETAIL_LAYOUT := {
 	},
 }
 
+var harbor = null
 var detail_open := false
 var detail_tab := "interact"
 var detail_toast := ""
@@ -1967,6 +1970,12 @@ func open_detail() -> void:
 
 
 func close_detail() -> void:
+	if harbor!=null and harbor.return_page!="" and not selftest_mode:
+		var prev_page=harbor.return_page
+		harbor.return_page=""
+		harbor.rid=profile_sel
+		profile_open=false
+		harbor.open(prev_page)
 	detail_open = false
 	detail_tab = "interact"
 	story_list_open = false
@@ -2192,6 +2201,7 @@ func _row_sorted_copy(arr: Array) -> Array:
 
 ## Esc / 安卓返回：按层级依次关闭（彩蛋对话 → 密码框 → 阅读器 → 列表 → 详情 → 小剧情卡 → 角色面板；对局中切换暂停）
 func handle_escape() -> void:
+	if harbor != null and harbor.back(): return
 	if boost_dialog_phase != "":
 		finish_boost_dialog()
 		return
@@ -4185,13 +4195,20 @@ func _load_zombie_frames() -> void:
 					zombie_tex[kind][anim].append(load(path))
 
 
+func _center_stage() -> void:
+	position = (get_viewport_rect().size - Vector2(W,H)) * 0.5
+
 func _ready() -> void:
+	get_window().content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+	get_viewport().size_changed.connect(_center_stage)
+	_center_stage()
 	randomize()
 	get_tree().set_quit_on_go_back(false)
 	get_tree().set_auto_accept_quit(false)
 	font = ThemeDB.fallback_font
 	detail_state = DetailState.new(self)
 	detail_ui = DetailUI.new(self, detail_state)
+	harbor = preload("res://scripts/Harbor.gd").new(self)
 	# 解析自定义命令行参数（位于 -- 之后）
 	var cli_skin := ""
 	var cli_aff := -1
@@ -4857,12 +4874,12 @@ func run_selftest() -> void:
 	var ev := InputEventMouseButton.new()
 	ev.button_index = MOUSE_BUTTON_LEFT
 	ev.pressed = true
-	ev.position = Vector2(CARD_START + (CARD_W + CARD_GAP) + CARD_W * 0.5, SEEDBAR_H * 0.5)
+	ev.position = position + Vector2(CARD_START + (CARD_W + CARD_GAP) + CARD_W * 0.5, SEEDBAR_H * 0.5)
 	_input(ev)
 	results.append(["点击能选中顶栏卡牌", selected_card == PLANT_ORDER[1]])
 	var ev2 := InputEventScreenTouch.new()
 	ev2.pressed = true
-	ev2.position = Vector2(CARD_START + 2 * (CARD_W + CARD_GAP) + CARD_W * 0.5, SEEDBAR_H * 0.5)
+	ev2.position = position + Vector2(CARD_START + 2 * (CARD_W + CARD_GAP) + CARD_W * 0.5, SEEDBAR_H * 0.5)
 	_input(ev2)
 	results.append(["触摸能选中顶栏卡牌", selected_card == PLANT_ORDER[2]])
 	level = 1
@@ -4892,7 +4909,7 @@ func run_selftest() -> void:
 	var cev := InputEventMouseButton.new()
 	cev.button_index = MOUSE_BUTTON_LEFT
 	cev.pressed = true
-	cev.position = Vector2(sk_x0_2 + 3.0 * 38.0 + 16.0, sk_y2)
+	cev.position = position + Vector2(sk_x0_2 + 3.0 * 38.0 + 16.0, sk_y2)
 	_input(cev)
 	results.append(["点击可切换形象", ally_skin == "c" and FileAccess.file_exists(ALLY_SKIN_SAVE)])
 	# 自检不能污染玩家存档：还原成测试前的形象
@@ -7101,6 +7118,7 @@ func reset_game() -> void:
 		banner_text = "塔防模式：用 8 位 AI 娘守住萝卜！"
 		banner_time = 3.2
 	mode = "play"
+	harbor.battle.reset()
 
 
 ## 计算格子中心 X
@@ -7118,6 +7136,7 @@ func cell_cy(row: int) -> float:
 # ============================================================
 
 func can_afford(key: String) -> bool:
+	if key == harbor.battle.blocked: return false
 	# 开挂模式下任何角色都买得起
 	if gm_mode:
 		return true
@@ -7146,7 +7165,7 @@ func try_plant(key: String, row: int, col: int) -> bool:
 	# 开挂模式不扣阳光、不进入冷却
 	if not gm_mode:
 		sun -= int(def["cost"])
-		cooldowns[key] = float(def["cd"]) * affection_cd_mul(key)
+		cooldowns[key] = float(def["cd"]) * affection_cd_mul(key) * pow(0.82,harbor.battle.buffs[2])
 
 	var p := {
 		"key": key,
@@ -7242,6 +7261,7 @@ func update_bgm() -> void:
 
 
 func _process(delta: float) -> void:
+	harbor.tick(delta)
 	frame_count += 1
 	update_bgm()
 	if boost_dialog_phase != "":
@@ -7263,7 +7283,9 @@ func _process(delta: float) -> void:
 	if level_flash > 0.0:
 		level_flash = maxf(0.0, level_flash - delta)
 	var dt := delta * float(game_speed)
-	update_game(dt)
+	if not harbor.battle.blocking():
+		update_game(dt)
+	if not selftest_mode and mode in ["win","lose"] and not harbor.battle.ended: harbor.battle.finish()
 	queue_redraw()
 	if shot_path != "" and not shot_taken and frame_count >= shot_frames:
 		shot_taken = true
@@ -7442,7 +7464,7 @@ func update_game(dt: float) -> void:
 			bungee_t = 15.0 + randf() * 7.0
 		update_bungees(dt)
 		pole_t += dt
-		if pole_t > 18.0 and zombies.size() < 40:
+		if pole_t > 18.0 and zombies.size() < 40 and not (harbor.battle.kind=="daily" and int(endless.wave)>=10):
 			pole_t = 0.0
 			spawn_zombie("pole", 0.2)
 	update_vfx(dt)
@@ -7500,11 +7522,12 @@ func update_game(dt: float) -> void:
 				if not z["dead"] and int(z["row"]) == int(p["row"]) and float(z["x"]) > float(p["x"]) - 20.0:
 					has_target = true
 					break
+			if harbor.battle.kind=="boss" and boss!=null and not boss.dead: has_target=true
 			if has_target and float(p["cd"]) <= 0.0:
 				p["cd"] = float(def["interval"])
 				p["flash"] = 0.18
 				p["kick"] = 0.12
-				var shots := int(def["shots"])
+				var shots := int(def["shots"]) * (2 if harbor.battle.twin > 0 else 1)
 				for s in shots:
 					projectiles.append({
 						"x": float(p["x"]) + 22.0 + s * 14.0,
@@ -7535,6 +7558,8 @@ func update_game(dt: float) -> void:
 						if target == null or float(z["x"]) < float(target["x"]):
 							target = z
 				if target != null:
+					harbor.battle.damage(p.key,target.hp,target.hp)
+					killed_total += 1
 					target["dead"] = true
 					target["death_t"] = 0.0
 					p["state"] = "chew"
@@ -7580,6 +7605,7 @@ func update_game(dt: float) -> void:
 			continue
 		# 打到 Boss
 		if boss != null and not bool(boss["dead"]) and float(pr["x"]) >= float(boss["x"]) - 70.0:
+			pr.dmg = harbor.battle.damage(pr.get("src",""),pr.dmg,boss.hp)
 			boss["hp"] = float(boss["hp"]) - float(pr["dmg"])
 			add_damage_text(boss, float(pr["x"]), float(pr["y"]) - 26.0, float(pr["dmg"]), Color("ff9a3d"))
 			if String(pr.get("src", "")) != "":
@@ -7618,6 +7644,9 @@ func update_game(dt: float) -> void:
 				zombies.erase(z)
 			continue
 
+		if z.get("stop_t",0.0)>0:
+			z.stop_t -= dt
+			continue
 		if float(z["slow_t"]) > 0.0:
 			z["slow_t"] = float(z["slow_t"]) - dt
 		if float(z["flash"]) > 0.0:
@@ -7626,7 +7655,7 @@ func update_game(dt: float) -> void:
 		# 灼烧（熔岩喷发）
 		if float(z.get("burn_t", 0.0)) > 0.0:
 			z["burn_t"] = float(z["burn_t"]) - dt
-			z["hp"] = float(z["hp"]) - float(z.get("burn_dps", 0.0)) * dt
+			z["hp"] = float(z["hp"]) - harbor.battle.damage("",float(z.get("burn_dps",0.0))*dt,z.hp)
 			if randf() < dt * 10.0:
 				burst(float(z["x"]), cell_cy(int(z["row"])) - 40.0, Color("ff8a2a"), 2, 1.0)
 			if float(z["hp"]) <= 0.0 and not bool(z["dead"]):
@@ -7668,6 +7697,7 @@ func update_game(dt: float) -> void:
 		if target_plant != null:
 			var dx := float(z["x"]) - cell_cx(col)
 			if dx < CELL_W * 0.62:
+				if harbor.battle.guard>0: continue
 				z["eating"] = true
 				target_plant["hp"] = float(target_plant["hp"]) - float(z["def"]["dps"]) * zombie_dmg_mul() * dt
 				add_damage_text(target_plant, float(target_plant["x"]),
@@ -7712,7 +7742,7 @@ func update_game(dt: float) -> void:
 									"time": maxf(float(rec["time"]), round(game_time)),
 									"wave": maxi(int(rec["wave"]), int(endless["wave"])),
 								}
-								save_endless_best(endless["best"])
+								if harbor.battle.kind=="": save_endless_best(endless["best"])
 
 	# 小推车
 	for m in mowers:
@@ -7977,12 +8007,12 @@ func draw_boss_bar() -> void:
 
 func spawn_zombie(ztype: String, _delay: float) -> void:
 	var def: Dictionary = ZOMBIES[ztype]
-	var row := randi_range(0, ROWS - 1)
+	var row: int = harbor.battle.layout_rng.randi_range(0, ROWS - 1) if harbor.battle.kind=="daily" else randi_range(0, ROWS - 1)
 	var hp_mul := duel_hp_mul() * endless_zombie_hp_mul()
 	var spd := float(NIGHT_CFG["speed_mul"]) if is_night() else 1.0
 	if is_duel():
 		spd *= 1.0 + float(duel_round() - 1) * float(DUEL_CFG["speed_per_round"])
-	spd *= endless_zombie_spd_mul()
+	spd *= endless_zombie_spd_mul() * (0.88 if harbor.battle.weather==1 else 1.0)
 	zombies.append({
 		"speed_mul": spd,
 		"type": ztype,
@@ -8111,6 +8141,7 @@ func draw_endless_hud() -> void:
 
 ## 第五关：无尽刷怪
 func update_endless(dt: float) -> void:
+	if harbor.battle.kind=="daily" and endless!=null and int(endless.wave)>=10: return
 	var e = endless
 	if e == null or mode != "play":
 		return
@@ -8127,7 +8158,7 @@ func update_endless(dt: float) -> void:
 	var pool := ["normal", "normal", "normal", "cone", "cone", "bucket", "flag"]
 	var pool_size := 2 if wave < 3 else pool.size()
 	for i in count:
-		var ztype: String = pool[randi() % pool_size]
+		var ztype: String = pool[(harbor.battle.layout_rng.randi() if harbor.battle.kind=="daily" else randi()) % pool_size]
 		spawn_zombie(ztype, float(i) * minf(0.45, 2.2 / float(maxi(1, count))))
 	if wave == 1:
 		banner_text = "僵尸来了！"
@@ -8178,6 +8209,7 @@ func damage_boss_direct(dmg: float, color: Color = Color("ffe9a8")) -> void:
 	var b = boss
 	if b == null or bool(b["dead"]):
 		return
+	dmg = harbor.battle.damage(harbor.battle.cast_key,dmg,b.hp)
 	b["hp"] = maxf(0.0, float(b["hp"]) - dmg)
 	b["flash"] = 0.16
 	add_damage_text(b, float(b["x"]) - 40.0, float(b["y"]) - 170.0, dmg, color)
@@ -8733,6 +8765,7 @@ func home_btn_rect() -> Rect2:
 	return Rect2(W - HOME_BTN["w"] - 10.0, H - HOME_BTN["h"] - 10.0,
 			HOME_BTN["w"], HOME_BTN["h"])
 func back_to_menu() -> void:
+	harbor.battle.leave()
 	mode = "menu"
 	paused = false
 	selected_card = ""
@@ -8953,6 +8986,7 @@ func td_damage(en: Dictionary, dmg: float, src_key: String = "") -> void:
 	if src_key != "":
 		affection_gain_capped(src_key, dmg / 260.0, "kill")
 	var T: Dictionary = td
+	dmg = harbor.battle.damage(src_key,dmg,en.hp)
 	en["hp"] = float(en["hp"]) - dmg
 	en["flash"] = 0.14
 	if float(en["hp"]) <= 0.0:
@@ -9644,6 +9678,7 @@ func damage_zombie(z: Dictionary, dmg: float, src_key: String = "") -> void:
 		return
 	if src_key != "":
 		affection_gain_capped(src_key, dmg / 260.0, "kill")
+	dmg = harbor.battle.damage(src_key,dmg,z.hp)
 	z["hp"] = float(z["hp"]) - dmg
 	z["flash"] = 0.12
 	var freeze_hit := src_key != "" and PLANTS.has(src_key) and bool(PLANTS[src_key].get("freeze", false))
@@ -9767,6 +9802,7 @@ func _release_audio_streams() -> void:
 
 
 func _quit_cleanly(exit_code: int = 0) -> void:
+	if harbor!=null and not selftest_mode: harbor.background(true)
 	set_process(false)
 	var tree := get_tree()
 	_release_audio_streams()
@@ -9781,6 +9817,11 @@ func _exit_tree() -> void:
 
 
 func _notification(what: int) -> void:
+	if harbor != null and not selftest_mode:
+		if what in [NOTIFICATION_APPLICATION_PAUSED,NOTIFICATION_APPLICATION_FOCUS_OUT]:
+			harbor.background(true)
+		if what in [NOTIFICATION_APPLICATION_RESUMED,NOTIFICATION_APPLICATION_FOCUS_IN]:
+			harbor.background(false)
 	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		if detail_ui != null:
 			detail_ui.on_app_background()
@@ -9791,6 +9832,9 @@ func _notification(what: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if harbor != null and not selftest_mode and harbor.input(event): return
+	if event is InputEventScreenTouch or event is InputEventMouseButton:
+		if event.pressed and not Rect2(0,0,W,H).has_point(_screen_to_game(event.position)): return
 	if event is InputEventMouseMotion:
 		hover_pos = _screen_to_game((event as InputEventMouseMotion).position)
 		return
@@ -10192,6 +10236,16 @@ func ease_out(t: float) -> float:
 # ============================================================
 
 func _draw() -> void:
+	if harbor == null: return
+	if position.length_squared()>0.1:
+		var edge := Rect2(-position,get_viewport_rect().size)
+		harbor.cover(harbor.room_bg(harbor.room),edge)
+		draw_rect(edge,Color("101529aa"))
+	if harbor.page == "" and harbor.preview == "":
+		_draw_core()
+	harbor.paint()
+
+func _draw_core() -> void:
 	# 开场动画：整屏接管
 	if intro != null:
 		draw_intro()
@@ -10235,7 +10289,7 @@ func _draw() -> void:
 	if is_duel():
 		draw_ally_hud()
 	draw_home_button()
-	if is_endless():
+	if is_endless() and harbor.battle.kind=="":
 		draw_endless_hud()
 	draw_seedbar()
 	draw_sun_fly_fx()
@@ -11402,7 +11456,9 @@ func draw_overlays() -> void:
 
 	if mode == "menu":
 		# 精美主视觉底图（8 位角色全家福柔光暗化 + 轻盈光粒漂浮）
-		if intro_tex != null:
+		if harbor.menu_bg():
+			_draw_vgrad_rect(Rect2(0,0,W,H),Color("11132d55"),Color("11132ddd"))
+		elif intro_tex != null:
 			draw_intro_cover(intro_tex, 1.0)
 			_draw_vgrad_rect(Rect2(0, 0, W, H), Color(0.03, 0.045, 0.09, 0.56), Color(0.025, 0.035, 0.075, 0.88))
 		else:
@@ -11420,7 +11476,7 @@ func draw_overlays() -> void:
 				HORIZONTAL_ALIGNMENT_CENTER, W)
 		text("大肥鱼大战僵尸", Vector2(0, H * 0.23), 54, Color("ffe05d"),
 				HORIZONTAL_ALIGNMENT_CENTER, W)
-		text("DeepSeek 鲸鱼娘 与 8 位 AI 拟人，守卫你家草坪", Vector2(0, H * 0.23 + 42.0), 15,
+		text(harbor.greet(harbor.lead()) if harbor.state().has("lead") else "八位伙伴，与你一同守卫草坪", Vector2(0, H * 0.23 + 42.0), 15,
 				Color("d4e2f2"), HORIZONTAL_ALIGNMENT_CENTER, W)
 
 		# 展示全部 8 位角色（修复此前只显示 6 位遗漏 glm 与 qwen 的问题）

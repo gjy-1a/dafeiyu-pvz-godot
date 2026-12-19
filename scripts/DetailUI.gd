@@ -79,6 +79,9 @@ var active_slider := "" # "" | "vol_bgm" | "vol_sfx" | "vol_voice"
 var scroll_target := "" # "" | "voice" | "album"
 
 ## 渲染状态缓存
+var last_art: Texture2D
+var fade_art: Texture2D
+var fade_age=0.0
 var stage_sprite_rect := Rect2(0, 0, W, H)
 var outfit_tex_cache: Dictionary = {}
 var op_seq := 0
@@ -111,6 +114,8 @@ func on_open_detail(role_id: String) -> void:
 
 
 func on_close_detail() -> void:
+	last_art=null
+	fade_art=null
 	stop_voice_gallery()
 	reset_transient(true)
 
@@ -216,6 +221,8 @@ func _spawn_sparkles(center: Vector2, count := 10) -> void:
 
 ## ---- 每帧更新（打字机、光点、风景推进、语音连播进度）----
 func tick(delta: float) -> void:
+	fade_age+=delta
+	if fade_age>.28: fade_art=null
 	if not host.detail_open or not is_active_for(host.profile_sel):
 		return
 	if active_role != host.profile_sel:
@@ -1445,6 +1452,7 @@ func _load_tex_cached(path: String) -> Texture2D:
 	if outfit_tex_cache.has(path):
 		return outfit_tex_cache[path]
 	var t: Texture2D = load(path) if ResourceLoader.exists(path) else null
+	if outfit_tex_cache.size()>=6: outfit_tex_cache.erase(outfit_tex_cache.keys()[0])
 	outfit_tex_cache[path] = t
 	return t
 
@@ -1540,10 +1548,20 @@ func draw() -> void:
 	var o := DetailContent.get_outfit(role_id, oid)
 	var baked_ui := bool(o.get("has_baked_ui", false))
 	stage_sprite_rect = _compute_outfit_rect(role_id, oid)
-	if String(o.get("mode", "bg")) == "bg":
+	if baked_ui and host.detail_tab!="interact":
+		host.harbor.portrait(role_id,"default")
+		last_art=null
+		fade_art=null
+	elif String(o.get("mode", "bg")) == "bg":
 		var bg := _load_tex_cached(String(o.get("path", "")))
 		if bg != null:
 			host.draw_texture_rect(bg, Rect2(0, 0, W, H), false)
+			if bg!=last_art:
+				fade_art=last_art if host.detail_tab=="dress" and not baked_ui and host.harbor.motion() else null
+				last_art=bg
+				fade_age=0.0
+			if fade_art!=null and fade_age<.28:
+				host.draw_texture_rect(fade_art,Rect2(0,0,W,H),false,Color(1,1,1,1.0-fade_age/.28))
 		else:
 			_draw_clean_backdrop(role_id)
 		# 若当前原画自带旧界面且正处于非 interact 页签（语音/换装/设置），用柔和全屏暗纱统一收束旧界面，避免局部黑框从面板边缘穿帮
@@ -1563,6 +1581,8 @@ func draw() -> void:
 			if fb != null:
 				host.draw_texture_rect(fb, Rect2(0, 0, W, H), false)
 
+	if host.detail_tab in ["interact","dress"] and not pat_active and not scenic_active:
+		host.harbor.lights()
 	# 2. 轻量光点特效
 	for sp in sparkles:
 		var a := 1.0 - clampf(float(sp["t"]) / maxf(0.01, float(sp["max"])), 0.0, 1.0)
@@ -1617,7 +1637,7 @@ func draw() -> void:
 func _draw_top_chrome(role_id: String) -> void:
 	var oid_c := _effective_stage_outfit_id(role_id)
 	var baked_c := bool(DetailContent.get_outfit(role_id, oid_c).get("has_baked_ui", false))
-	if not baked_c:
+	if not baked_c or host.detail_tab!="interact":
 		var back: Rect2 = host._rect_of(host.DETAIL_LAYOUT["back"] as Array)
 		host.rrect(back, Color(0.10, 0.08, 0.20, 0.84), 12)
 		host.rrect_border(back, Color(0.55, 0.62, 0.88, 0.35), 1, 12)
@@ -1676,8 +1696,7 @@ func _draw_top_chrome(role_id: String) -> void:
 		val_txt = "Lv.9 · 距第九章还差 %d" % (4000 - pts)
 	else:
 		pct = 1.0
-		var ov := pts - 3000
-		val_txt = "%d（满级 · 溢出 %d）" % [pts, ov]
+		val_txt = "◆   羁绊满级   ·   "+String(host.affection_badge_title(role_id))
 	var pb := Rect2(718.0, 62.0, 256.0, 10.0)
 	host.rrect(pb, Color(1, 1, 1, 0.16), 5)
 	var pb_w := maxf(6.0, 256.0 * pct)
